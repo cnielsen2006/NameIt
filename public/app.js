@@ -52,10 +52,12 @@
   // ---------------------------------------------------------------- state
   const state = {
     image: null,          // { dataUrl, base64, width, height }
+    entry: null,          // saved record for this image: { id, dataUrl, thumb, results: { [language]: { objects, statuses } } }
     objects: [],          // normalised objects + DOM refs + status
     view: 'empty',        // empty | loading | error | none | results
     error: '',
     analysedLanguage: '',
+    analysedResult: null, // the saved { objects, statuses } record now on screen
     mode: 'explore',      // explore | drill
     dir: 'recall',        // recall | find
     hover: null,
@@ -142,6 +144,187 @@
     analyze();
   }
 
+  // ---------------------------------------------------------------- model
+  const MODEL_KEY = 'nameit.model';
+  const modelSel = $('model');
+  let defaultModel = '';
+
+  function getModel() { return modelSel.value || defaultModel; }
+
+  // Saved labels are kept per language and per model, so switching back costs nothing.
+  function resultKey(language) { return language + ' · ' + getModel(); }
+  function savedResult(entry, language) {
+    // entries saved before the model selector existed are keyed by language alone
+    return entry.results[resultKey(language)] || entry.results[language] || null;
+  }
+
+  async function loadModels() {
+    let data = null;
+    try {
+      const res = await fetch('/api/models');
+      if (res.ok) data = await res.json();
+    } catch (e) { /* server unreachable: leave the list empty and let the server choose */ }
+    const models = data && Array.isArray(data.models) ? data.models : [];
+    defaultModel = (data && data.default) || '';
+    modelSel.replaceChildren();
+    for (const m of models) modelSel.append(new Option(m.label, m.id));
+    let wanted = defaultModel;
+    try { wanted = localStorage.getItem(MODEL_KEY) || defaultModel; } catch (e) { /* ignore */ }
+    modelSel.value = models.some((m) => m.id === wanted) ? wanted : defaultModel;
+    modelSel.closest('.field').hidden = models.length === 0;
+    modelSel.addEventListener('change', () => {
+      try { localStorage.setItem(MODEL_KEY, modelSel.value); } catch (e) { /* ignore */ }
+      if (state.image) analyze();
+    });
+  }
+
+  // ---------------------------------------------------------------- saved images
+  // Recent images live in the browser's IndexedDB (they are too large for localStorage),
+  // together with the labels already fetched for each language and the drill progress,
+  // so reopening a picture needs no new request.
+  const HISTORY_MAX = 12;
+  const CURRENT_KEY = DEMO !== null ? 'nameit.demo.current' : 'nameit.current';
+  const store = (() => {
+    const DB = DEMO !== null ? 'nameit-demo' : 'nameit';
+    const STORE_NAME = 'images';
+    let dbp = null;
+    const open = () => (dbp = dbp || new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(STORE_NAME, { keyPath: 'id' });
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    }));
+    const run = async (mode, fn) => {
+      const db = await open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, mode);
+        const req = fn(tx.objectStore(STORE_NAME));
+        tx.oncomplete = () => resolve(req && req.result);
+        tx.onerror = tx.onabort = () => reject(tx.error);
+      });
+    };
+    // Storage can be unavailable (private windows, blocked site data): the app then just forgets.
+    const safe = (p, fallback) => p.catch((e) => { console.warn('NameIt storage:', e); return fallback; });
+    return {
+      get: (id) => safe(run('readonly', (s) => s.get(id)), undefined),
+      all: () => safe(run('readonly', (s) => s.getAll()), []),
+      put: (entry) => safe(run('readwrite', (s) => s.put(entry)), undefined),
+      remove: (id) => safe(run('readwrite', (s) => s.delete(id)), undefined),
+    };
+  })();
+
+  async function hashOf(text) {
+    try {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      return Array.from(new Uint8Array(buf).slice(0, 12), (b) => b.toString(16).padStart(2, '0')).join('');
+    } catch (e) {
+      return 'img-' + Date.now().toString(36);
+    }
+  }
+
+  function makeThumb(dataUrl) {
+    return new Promise((resolve) => {
+      const im = new Image();
+      im.onload = () => {
+        const scale = Math.min(1, 240 / Math.max(im.naturalWidth, im.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(im.naturalWidth * scale));
+        c.height = Math.max(1, Math.round(im.naturalHeight * scale));
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.7));
+      };
+      im.onerror = () => resolve(dataUrl);
+      im.src = dataUrl;
+    });
+  }
+
+  function rememberCurrent(id) {
+    try {
+      if (id) localStorage.setItem(CURRENT_KEY, id); else localStorage.removeItem(CURRENT_KEY);
+    } catch (e) { /* ignore */ }
+  }
+
+  async function renderHistory() {
+    const entries = (await store.all()).sort((a, b) => b.usedAt - a.usedAt);
+    // keep only the most recent few
+    for (const old of entries.splice(HISTORY_MAX)) store.remove(old.id);
+    const list = $('historyList');
+    list.replaceChildren();
+    for (const entry of entries) {
+      const li = el('li');
+      const b = el('button', 'thumb');
+      b.type = 'button';
+      const isCurrent = !!state.entry && state.entry.id === entry.id;
+      b.setAttribute('aria-current', String(isCurrent));
+      const langs = [...new Set(Object.entries(entry.results || {}).map(([k, r]) => r.language || k))];
+      b.title = langs.length ? 'Labelled in ' + langs.join(', ') : 'Not labelled yet';
+      const im = el('img');
+      im.src = entry.thumb || entry.dataUrl;
+      im.alt = 'Saved image' + (langs.length ? ', labelled in ' + langs.join(', ') : '');
+      b.append(im);
+      b.addEventListener('click', () => { if (!isCurrent) showEntry(entry); });
+      const x = el('button', 'thumb-remove', '×');
+      x.type = 'button';
+      x.title = 'Remove from recent images';
+      x.setAttribute('aria-label', 'Remove this image from recent images');
+      x.addEventListener('click', () => removeEntry(entry.id));
+      li.append(b, x);
+      list.append(li);
+    }
+    $('history').hidden = entries.length === 0;
+  }
+
+  async function removeEntry(id) {
+    await store.remove(id);
+    if (state.entry && state.entry.id === id) {
+      if (state.abort) state.abort.abort();
+      state.reqId++;
+      state.entry = null;
+      state.image = null;
+      rememberCurrent(null);
+      resetObjects();
+      setView('empty');
+    }
+    renderHistory();
+  }
+
+  function showEntry(entry) {
+    entry.usedAt = Date.now();
+    entry.results = entry.results || {};
+    store.put(entry);
+    state.entry = entry;
+    state.image = {
+      dataUrl: entry.dataUrl,
+      base64: entry.dataUrl.slice(entry.dataUrl.indexOf(',') + 1),
+      width: entry.width,
+      height: entry.height,
+    };
+    rememberCurrent(entry.id);
+    img.src = entry.dataUrl;
+    resetObjects();
+    fitImage();
+    renderHistory();
+    analyze();
+  }
+
+  // Save drill progress for the current image and language whenever it changes.
+  function persistProgress() {
+    if (!state.entry || state.view !== 'results') return;
+    const saved = state.analysedResult;
+    if (!saved) return;
+    const statuses = state.objects.map((o) => o.status);
+    if (String(saved.statuses) === String(statuses)) return;
+    saved.statuses = statuses;
+    store.put(state.entry);
+  }
+
+  async function restoreLast() {
+    let id = null;
+    try { id = localStorage.getItem(CURRENT_KEY); } catch (e) { /* ignore */ }
+    const entry = id ? await store.get(id) : null;
+    if (entry && !state.image) showEntry(entry); else renderHistory();
+  }
+
   // ---------------------------------------------------------------- image input
   function processImage(source, sw, sh) {
     const scale = Math.min(1, MAX_EDGE / Math.max(sw, sh));
@@ -201,12 +384,19 @@
     return processImage(c, 1200, 800);
   }
 
-  function setImage(image) {
-    state.image = image;
-    img.src = image.dataUrl;
-    resetObjects();
-    fitImage();
-    analyze();
+  async function setImage(image) {
+    const id = await hashOf(image.base64);
+    // The same picture chosen again reuses its saved labels.
+    const entry = (await store.get(id)) || {
+      id,
+      dataUrl: image.dataUrl,
+      width: image.width,
+      height: image.height,
+      thumb: await makeThumb(image.dataUrl),
+      addedAt: Date.now(),
+      results: {},
+    };
+    showEntry(entry);
   }
 
   function fitImage() {
@@ -220,6 +410,7 @@
   // ---------------------------------------------------------------- analysis
   function resetObjects() {
     state.objects = [];
+    state.analysedResult = null;
     state.hover = state.pinned = state.current = state.target = null;
     state.revealed = false;
     state.feedback = null;
@@ -262,7 +453,7 @@
       const row = el('div', 'btn-row');
       const retry = el('button', 'btn primary', 'Try again');
       retry.type = 'button';
-      retry.addEventListener('click', analyze);
+      retry.addEventListener('click', () => analyze(true));
       const other = el('button', 'btn', 'Choose another image');
       other.type = 'button';
       other.addEventListener('click', () => fileInput.click());
@@ -309,7 +500,7 @@
       res = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: state.image.base64, mediaType: 'image/jpeg', language }),
+        body: JSON.stringify({ image: state.image.base64, mediaType: 'image/jpeg', language, model: getModel() || undefined }),
         signal,
       });
     } catch (e) {
@@ -325,7 +516,8 @@
     return data.objects;
   }
 
-  async function analyze() {
+  // force = true asks Claude again even when labels for this image and language are saved.
+  async function analyze(force) {
     if (!state.image) return;
     const language = getLanguage();
     if (state.abort) state.abort.abort();
@@ -336,6 +528,20 @@
       langOther.focus();
       return;
     }
+    const key = resultKey(language);
+    const saved = force === true || !state.entry ? null : savedResult(state.entry, language);
+    if (saved) {
+      const list = normalise(saved.objects);
+      list.forEach((o, i) => { o.status = (saved.statuses && saved.statuses[i]) || 'unseen'; });
+      state.analysedLanguage = language;
+      state.analysedResult = saved;
+      state.objects = list;
+      buildResults();
+      if (state.mode === 'drill' && state.dir === 'find') state.target = chooseNext(null);
+      setView(list.length ? 'results' : 'none');
+      return;
+    }
+    const entry = state.entry;
     const ctrl = new AbortController();
     state.abort = ctrl;
     let timedOut = false;
@@ -346,6 +552,16 @@
       if (myReq !== state.reqId) return;
       state.analysedLanguage = language;
       state.objects = list;
+      if (entry) {
+        delete entry.results[language]; // superseded pre-selector entry, if any
+        entry.results[key] = state.analysedResult = {
+          language,
+          objects: list.map(({ english, translation, romanization, box }) => ({ english, translation, romanization, box })),
+          statuses: [],
+        };
+        store.put(entry);
+        renderHistory();
+      }
       buildResults();
       if (state.mode === 'drill' && state.dir === 'find') state.target = chooseNext(null);
       setView(list.length ? 'results' : 'none');
@@ -608,6 +824,7 @@
     renderCard();
     renderDrillbar();
     updateTooltip();
+    persistProgress();
   }
 
   // ---------------------------------------------------------------- interaction
@@ -737,20 +954,194 @@
   const canSpeak = 'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function';
   if (!canSpeak) document.documentElement.classList.add('no-speech');
 
+  // The browser only pronounces a language properly with a voice trained for it.
+  // Left to itself it reads foreign words with the default (English) voice, so we
+  // always pick a matching voice explicitly, and stay silent when there is none.
+  const LANG_ALIASES = { nb: ['nb', 'no', 'nn'], fil: ['fil', 'tl'], he: ['he', 'iw'], id: ['id', 'in'] };
+  let voices = [];
+
+  function loadVoices() {
+    if (!canSpeak) return;
+    voices = window.speechSynthesis.getVoices() || [];
+    refreshVoiceUi();
+  }
+
+  function voicesFor(code) {
+    if (!code) return [];
+    const [primary, region] = code.toLowerCase().split('-');
+    const primaries = LANG_ALIASES[primary] || [primary];
+    const scored = [];
+    for (const v of voices) {
+      const [vp, vr] = String(v.lang || '').toLowerCase().replace('_', '-').split('-');
+      let score;
+      if (primary === 'zh') {
+        // Mandarin and Cantonese share "zh": never substitute one for the other.
+        const cantonese = region === 'hk';
+        const voiceCantonese = vp === 'yue' || (vp === 'zh' && vr === 'hk');
+        if (vp !== 'zh' && vp !== 'yue') continue;
+        if (cantonese !== voiceCantonese) continue;
+        score = vr === region ? 20 : 10;
+      } else {
+        if (!primaries.includes(vp)) continue;
+        score = vr === region ? 20 : 10;
+      }
+      // Neural voices sound far better than the old built-in ones.
+      if (/natural|neural/i.test(v.name)) score += 8;
+      else if (/online|google|premium|enhanced/i.test(v.name)) score += 4;
+      scored.push({ v, score });
+    }
+    return scored.sort((x, y) => y.score - x.score).map((x) => x.v);
+  }
+
+  function chosenVoice(code) {
+    const list = voicesFor(code);
+    const wanted = prefs.voices[code];
+    return list.find((v) => v.voiceURI === wanted) || list[0] || null;
+  }
+
+  const warnedNoVoice = new Set();
   function speak(text) {
     if (!canSpeak || !text) return;
-    const code = codeFor(state.analysedLanguage);
-    if (!code) return;
+    const language = state.analysedLanguage;
+    const code = codeFor(language);
+    const voice = code ? chosenVoice(code) : null;
+    if (!voice) {
+      if (!warnedNoVoice.has(language)) {
+        warnedNoVoice.add(language);
+        notify(`This browser has no ${language} voice, so NameIt won't read the word aloud in the wrong accent. ` +
+          'Microsoft Edge includes natural voices for most languages, or add one in Windows Settings > Time & language > Speech.');
+      }
+      return;
+    }
     try {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
-      u.lang = code;
+      u.voice = voice;
+      u.lang = voice.lang;
+      u.rate = prefs.rate;
       window.speechSynthesis.speak(u);
     } catch (e) { /* ignore */ }
   }
 
+  // ---------------------------------------------------------------- settings
+  const PREFS_KEY = 'nameit.prefs';
+  const PREF_DEFAULTS = { line: 55, fill: 4, rate: 0.9 };
+  const prefs = Object.assign({}, PREF_DEFAULTS, { voices: {} });
+  try {
+    const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null');
+    if (saved && typeof saved === 'object') {
+      for (const k of ['line', 'fill', 'rate']) if (Number.isFinite(saved[k])) prefs[k] = saved[k];
+      if (saved.voices && typeof saved.voices === 'object') prefs.voices = saved.voices;
+    }
+  } catch (e) { /* ignore */ }
+
+  function savePrefs() {
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (e) { /* ignore */ }
+  }
+
+  function applyPrefs() {
+    const root = document.documentElement.style;
+    root.setProperty('--box-line', prefs.line + '%');
+    root.setProperty('--box-fill', prefs.fill + '%');
+    root.setProperty('--box-fill-known', (prefs.fill + 10) + '%');
+    root.setProperty('--box-ring', String(Math.round(prefs.line * 0.55) / 100));
+    $('setLine').value = prefs.line; $('setLineOut').textContent = prefs.line + '%';
+    $('setFill').value = prefs.fill; $('setFillOut').textContent = prefs.fill + '%';
+    $('setRate').value = prefs.rate; $('setRateOut').textContent = prefs.rate.toFixed(2) + 'x';
+  }
+
+  function settingsLanguage() {
+    return state.analysedLanguage || getLanguage();
+  }
+
+  function refreshVoiceUi() {
+    const sel = $('setVoice');
+    const note = $('voiceNote');
+    if (!sel) return;
+    const language = settingsLanguage();
+    const code = codeFor(language);
+    const list = voicesFor(code);
+    sel.textContent = '';
+    if (!canSpeak) {
+      sel.disabled = true;
+      note.textContent = 'This browser cannot read words aloud.';
+      return;
+    }
+    if (!list.length) {
+      sel.disabled = true;
+      sel.appendChild(new Option('No voice available', ''));
+      note.textContent = language
+        ? `No ${language} voice is installed in this browser. Microsoft Edge includes natural voices for most languages, or add one in Windows Settings > Time & language > Speech.`
+        : 'Pick a language to choose a voice.';
+      return;
+    }
+    sel.disabled = false;
+    const current = chosenVoice(code);
+    for (const v of list) {
+      const opt = new Option(`${v.name} (${v.lang})`, v.voiceURI);
+      if (current && v.voiceURI === current.voiceURI) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    note.textContent = `${list.length} ${language} voice${list.length === 1 ? '' : 's'} available. The best match is chosen automatically.`;
+  }
+
+  function initSettings() {
+    const btn = $('settingsBtn');
+    const panel = $('settingsPanel');
+    // The panel is fixed-position and placed under the button, kept inside the window,
+    // because the header wraps on narrow screens and can put the button at the far left.
+    const place = () => {
+      if (panel.hidden) return;
+      const r = btn.getBoundingClientRect();
+      const margin = 12;
+      const w = panel.offsetWidth;
+      const left = Math.max(margin, Math.min(r.right - w, window.innerWidth - w - margin));
+      panel.style.left = left + 'px';
+      panel.style.top = (r.bottom + 8) + 'px';
+      panel.style.maxHeight = Math.max(160, window.innerHeight - r.bottom - 8 - margin) + 'px';
+    };
+    const setOpen = (open) => {
+      panel.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+      if (open) { refreshVoiceUi(); place(); }
+    };
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, { passive: true });
+    btn.addEventListener('click', () => setOpen(panel.hidden));
+    document.addEventListener('pointerdown', (e) => {
+      if (!panel.hidden && !e.target.closest('.settings')) setOpen(false);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !panel.hidden) { setOpen(false); btn.focus(); }
+    });
+
+    $('setLine').addEventListener('input', (e) => { prefs.line = Number(e.target.value); applyPrefs(); savePrefs(); });
+    $('setFill').addEventListener('input', (e) => { prefs.fill = Number(e.target.value); applyPrefs(); savePrefs(); });
+    $('setRate').addEventListener('input', (e) => { prefs.rate = Number(e.target.value); applyPrefs(); savePrefs(); });
+    $('setVoice').addEventListener('change', (e) => {
+      const code = codeFor(settingsLanguage());
+      if (!code) return;
+      prefs.voices[code] = e.target.value;
+      savePrefs();
+      const sample = state.objects && state.objects[0];
+      if (sample && state.analysedLanguage) speak(sample.translation);
+    });
+    $('setReset').addEventListener('click', () => {
+      Object.assign(prefs, PREF_DEFAULTS, { voices: {} });
+      applyPrefs(); savePrefs(); refreshVoiceUi();
+    });
+
+    applyPrefs();
+    if (canSpeak) {
+      loadVoices();
+      // Chrome fills the voice list asynchronously.
+      window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
+    }
+  }
+
   // ---------------------------------------------------------------- wiring
   function wire() {
+    initSettings();
     $('pickBtn').addEventListener('click', () => fileInput.click());
     $('dzPick').addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', () => {
@@ -780,6 +1171,7 @@
     });
     nextBtn.addEventListener('click', next);
     resetBtn.addEventListener('click', resetDrill);
+    $('relabelBtn').addEventListener('click', () => analyze(true));
 
     // clicking empty image area un-pins
     overlay.addEventListener('click', () => {
@@ -860,4 +1252,6 @@
   buildLanguageSelect();
   wire();
   updateAll();
+  // the model list decides which saved labels apply, so load it before restoring
+  loadModels().then(restoreLast);
 })();

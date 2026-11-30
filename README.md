@@ -1,46 +1,102 @@
 # NameIt
 
-Drop in any image, pick a language, and drill the names of the things in it.
+**Point at any picture and learn the names of the things in it, in another language.**
 
-NameIt sends the image to Claude, which finds the nameable objects, draws a box around each one, and names it in English and in the language you chose. You then explore the picture by hovering or clicking the boxes, or switch to Drill mode and test yourself at your own pace.
+Drop in a photo, pick a language, and NameIt asks Claude to find every nameable object, draw a box around it, and name it in English and in your target language. Hover the picture to learn the words, then switch to Drill mode and test yourself at your own pace.
 
-## Run it
+![Exploring a room in Spanish: the cat is pinned in the side card while hovering the mug shows "la taza"](docs/screenshots/explore.png)
 
-Requires Node 20 or later and [Claude Code](https://claude.com/claude-code), signed in to your Claude account.
+## Features
+
+- **Any image.** Choose a file, drag one onto the page, or paste from the clipboard.
+- **25 languages plus any other.** Pick from the list or type a language name. Words in languages with grammatical gender come with their article ("la taza", "der Hund"), and non-Latin scripts get a romanization (猫 *neko*).
+- **Explore mode.** Hover a box to see both words; click to pin it and hear it spoken.
+- **Drill mode, self-paced.** Two directions:
+  - *Object → word*: a box is highlighted, you recall the word, reveal it, and grade yourself **Again** or **Got it**.
+  - *Word → object*: you're shown a word and click the matching object.
+- **Pronunciation with real voices.** Words are read by a voice trained for that language, never by an English voice guessing at foreign spelling. You can choose the voice and speed.
+- **Remembers your work.** Your last 12 images are kept in the browser, along with the labels for every language and model you've used and your drill progress. Reopening one is instant and costs no new request.
+- **Your choice of model.** Claude Opus 5.5 by default; Sonnet 5.5, Haiku 5.5 and Fable 5.2 are a drop-down away.
+- **Adjustable highlights.** Turn the box outlines and fill down until they barely show, or up for busy photos.
+- Works on narrow screens, follows your light or dark theme, and can be driven from the keyboard.
+
+| Drill: recall the word, then grade yourself | Japanese, with romanization |
+|---|---|
+| ![Drill mode with "el portátil" revealed, 4 of 21 words known](docs/screenshots/drill.png) | ![The same room labelled in Japanese, hovering 猫 neko](docs/screenshots/japanese.png) |
+
+| Highlight and voice settings | On a phone |
+|---|---|
+| ![Settings panel with outline, fill, voice and speed controls](docs/screenshots/settings.png) | <img src="docs/screenshots/phone.png" alt="NameIt on a 390-pixel-wide phone screen" width="260"> |
+
+## Getting started
+
+You need [Node.js](https://nodejs.org/) 20 or later and one way to reach Claude (see [Signing in](#signing-in)).
 
 ```
+git clone https://github.com/cnielsen2006/NameIt.git
+cd NameIt
 npm install
 npm start
 ```
 
-Then open http://localhost:3000.
+Then open http://localhost:3000 and drop in a picture. [docs/sample-room.png](docs/sample-room.png), the illustration used in the screenshots, makes a good first test.
 
-### Sign-in
+To try the interface without making any requests, open http://localhost:3000/?demo, which uses canned labels.
 
-By default NameIt has no API key. It labels images by running the Claude Code command-line tool in headless mode, so requests use whatever account Claude Code is signed in to (for example a Max subscription) and count against that plan's usage limits. To check or change the account, run `claude auth status`, or start `claude` and use `/login`.
+In VS Code, press F5: the included launch configurations start the server and open the browser (the second one opens demo mode).
 
-To bill an Anthropic API key instead, set `NAMEIT_AUTH=api` and `ANTHROPIC_API_KEY` before starting the server.
+## Signing in
 
-## Using it
+NameIt can reach Claude in two ways.
 
-- **Add an image**: choose a file, drag one onto the page, or paste from the clipboard.
-- **Explore**: hover or click a box to see the word in both languages and hear it spoken.
-- **Drill**: labels are hidden. Either recall the word for a highlighted object and grade yourself, or get shown a word and click the matching object.
+**Claude Code (default).** If you have [Claude Code](https://claude.com/claude-code) installed and signed in, for example with a Pro or Max subscription, NameIt uses that login. No API key is needed; each image is one request that counts against your plan's usage. Check which account is signed in with `claude auth status`, or run `claude` and use `/login`.
 
-Append `?demo` to the URL to try the interface with canned labels and no API call.
+**Anthropic API key.** Set `NAMEIT_AUTH=api` and `ANTHROPIC_API_KEY`, then start the server. Each image is billed to that key.
+
+A subscription login is for your own use. If you host NameIt for other people, use an API key.
 
 ## Settings
 
+Environment variables read when the server starts:
+
 | Variable | Default | Purpose |
 |---|---|---|
-| `PORT` | `3000` | Port the server listens on (localhost only). |
-| `NAMEIT_MODEL` | `claude-opus-5-5` | Claude model used for labelling. |
+| `PORT` | `3000` | Port to listen on. The server only accepts connections from this machine. |
 | `NAMEIT_AUTH` | `claude-code` | `claude-code` uses Claude Code's signed-in account; `api` uses `ANTHROPIC_API_KEY`. |
-| `NAMEIT_CLAUDE_PATH` | found automatically | Full path to the Claude Code executable, if it is not found. |
+| `NAMEIT_MODEL` | `claude-opus-5-5` | The model selected by default. The page's Model drop-down can switch. |
+| `NAMEIT_CLAUDE_PATH` | found automatically | Full path to the Claude Code executable, if it isn't found. |
 
-Each image is one Claude request. Images are downscaled in the browser before upload and are not stored by the server.
+In the page, the sliders button at the top right holds the highlight and voice settings.
 
-## Layout
+## Keyboard shortcuts
 
-- `server.js`: Express server; `POST /api/analyze` asks Claude (through Claude Code, or the API) and returns `{ objects: [{ id, english, translation, romanization, box: { x, y, w, h } }] }` with box values as fractions of the image size.
-- `public/`: the front end (plain HTML, CSS and JavaScript, no build step).
+| Key | In Drill mode |
+|---|---|
+| `Space` | Reveal the word |
+| `2` | Got it |
+| `1` | Again |
+| `N` | Next object |
+| `Tab` / `Enter` | Move between boxes and choose one (works in both modes) |
+
+## Good to know
+
+- **Voices come from your browser.** Chrome includes Google voices for about a dozen languages; Microsoft Edge has natural voices for many more. On Windows you can add voices under Settings › Time & language › Speech. If no voice exists for a language, NameIt says so and stays silent.
+- **Boxes are the model's estimate.** They are usually close but not pixel-exact. If a picture comes back badly placed, click **Re-label** above the word list to ask again.
+- **Where your images go.** They are shrunk in the browser to at most 1568 pixels before upload, sent to Claude for labelling, and saved only in this browser's storage. The server keeps nothing. Clearing the site's data removes them, and each browser keeps its own list.
+
+## How it works
+
+```
+browser (public/)                    server.js                         Claude
+-----------------                    ---------                         ------
+shrink image, POST /api/analyze ───▶ check input, read image size ───▶ "find the objects; name them in
+                                                                        English and <language>; give
+                                                                        boxes in this pixel frame"
+draw boxes, run explore and drill ◀── convert boxes to fractions  ◀─── JSON matching a fixed schema
+save to IndexedDB
+```
+
+- [server.js](server.js) is a small Express server. It sends one structured-output request per image, through the Claude Code CLI in headless mode (all tools disabled) or the Anthropic SDK, and checks the returned boxes against the image's dimensions before passing them on.
+- [public/](public/) is plain HTML, CSS and JavaScript with no build step.
+
+The sample room ([docs/sample-room.svg](docs/sample-room.svg)) is an original illustration made for this project.

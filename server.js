@@ -8,7 +8,15 @@ import Anthropic from "@anthropic-ai/sdk";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
-const MODEL = process.env.NAMEIT_MODEL || "claude-opus-5-5";
+// Models offered in the page's drop-down. NAMEIT_MODEL picks the default (and is added if not listed).
+const MODELS = [
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
+  { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
+];
+const DEFAULT_MODEL = process.env.NAMEIT_MODEL || "claude-opus-5-5";
+if (!MODELS.some((m) => m.id === DEFAULT_MODEL)) MODELS.unshift({ id: DEFAULT_MODEL, label: DEFAULT_MODEL });
 const MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 
 // How the server reaches Claude:
@@ -56,13 +64,16 @@ Naming:
 
 Boxes:
 - Each box is the tight axis-aligned rectangle around the whole visible extent of that one object.
-- Coordinates are integers from 0 to 1000, normalized to the image: x runs left (0) to right (1000), y runs top (0) to bottom (1000). x1,y1 is the top-left corner and x2,y2 the bottom-right.
+- The user message states the image's coordinate frame: its width and height. Give every coordinate as an integer in that frame, with x running from 0 at the left edge to the frame width at the right edge, and y from 0 at the top edge to the frame height at the bottom edge. x1,y1 is the top-left corner and x2,y2 the bottom-right.
+- Report the frame you measured against in "frame_width" and "frame_height". These must be the same frame every box uses; boxes in one scale and a frame in another put every highlight in the wrong place.
 
 If the image contains nothing nameable, return an empty list.`;
 
 const OUTPUT_SCHEMA = {
   type: "object",
   properties: {
+    frame_width: { type: "integer" },
+    frame_height: { type: "integer" },
     objects: {
       type: "array",
       items: {
@@ -81,20 +92,79 @@ const OUTPUT_SCHEMA = {
       },
     },
   },
-  required: ["objects"],
+  required: ["frame_width", "frame_height", "objects"],
   additionalProperties: false,
 };
 
+/** Pixel size of a JPEG, PNG or GIF from its header, or null when it cannot be read (e.g. WebP). */
+function imageSize(base64, mediaType) {
+  try {
+    // 256 KB of base64 is far more than any header needs.
+    const buf = Buffer.from(base64.slice(0, 350_000), "base64");
+    if (mediaType === "image/png" && buf.length >= 24) {
+      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    }
+    if (mediaType === "image/gif" && buf.length >= 10) {
+      return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+    }
+    if (mediaType === "image/jpeg") {
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) { i++; continue; }
+        const marker = buf[i + 1];
+        // SOF0..SOF15 carry the frame size; C4, C8 and CC are other segment types.
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+        }
+        i += 2 + buf.readUInt16BE(i + 2);
+      }
+    }
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
+/** The frame the boxes are requested in: the image's own pixels, or 0-1000 when its size is unknown. */
+function frameFor(input) {
+  const size = imageSize(input.image, input.mediaType);
+  return size && size.width > 0 && size.height > 0 ? size : { width: 1000, height: 1000 };
+}
+
+const userText = (language, frame) =>
+  `Target language: ${language}\nImage coordinate frame: ${frame.width} wide by ${frame.height} high.`;
+
+/**
+ * Decide which frame the model's boxes are really in. Models occasionally answer in a
+ * different scale than asked (0-1000 instead of pixels, or the reverse), which shrinks or
+ * stretches every box, so trust the numbers over the instruction.
+ */
+function resolveFrame(parsed, asked) {
+  const maxX = Math.max(0, ...parsed.objects.map((o) => Math.max(o.x1, o.x2)));
+  const maxY = Math.max(0, ...parsed.objects.map((o) => Math.max(o.y1, o.y2)));
+  const fits = (f) => f && f.width > 0 && f.height > 0 && maxX <= f.width * 1.03 && maxY <= f.height * 1.03;
+  const echoed = { width: Number(parsed.frame_width), height: Number(parsed.frame_height) };
+  const candidates = [echoed, asked, { width: 1000, height: 1000 }];
+  const frame = candidates.find(fits);
+  if (frame && (frame.width !== asked.width || frame.height !== asked.height)) {
+    console.warn(`Boxes came back in a ${frame.width}x${frame.height} frame, not the ${asked.width}x${asked.height} asked for.`);
+  }
+  // Nothing fits: the boxes overflow every known frame, so scale to their own extent.
+  return frame ?? { width: Math.max(maxX, 1), height: Math.max(maxY, 1) };
+}
+
 const clamp01 = (n) => Math.min(1, Math.max(0, n));
 
-/** Model output (0-1000 corner coordinates) -> the shape the front end draws. */
-function toClientObjects(raw) {
+/** Model output (corner coordinates in some frame) -> the fractional boxes the front end draws. */
+function toClientObjects(parsed, asked) {
+  const raw = parsed.objects.filter((o) => o && [o.x1, o.y1, o.x2, o.y2].every(Number.isFinite));
+  const frame = resolveFrame({ ...parsed, objects: raw }, asked);
   const out = [];
   for (const o of raw) {
-    const left = clamp01(Math.min(o.x1, o.x2) / 1000);
-    const right = clamp01(Math.max(o.x1, o.x2) / 1000);
-    const top = clamp01(Math.min(o.y1, o.y2) / 1000);
-    const bottom = clamp01(Math.max(o.y1, o.y2) / 1000);
+    const left = clamp01(Math.min(o.x1, o.x2) / frame.width);
+    const right = clamp01(Math.max(o.x1, o.x2) / frame.width);
+    const top = clamp01(Math.min(o.y1, o.y2) / frame.height);
+    const bottom = clamp01(Math.max(o.y1, o.y2) / frame.height);
     const w = right - left;
     const h = bottom - top;
     const english = String(o.english ?? "").trim();
@@ -112,13 +182,14 @@ function toClientObjects(raw) {
 }
 
 /** Label the image through the Claude Code CLI in headless mode, on its signed-in account. */
-function analyzeWithClaudeCode({ image, mediaType, language }) {
+function analyzeWithClaudeCode({ image, mediaType, language, model }) {
+  const frame = frameFor({ image, mediaType });
   const args = [
     "--print",
     "--input-format", "stream-json",
     "--output-format", "stream-json",
     "--verbose",
-    "--model", MODEL,
+    "--model", model,
     "--system-prompt", SYSTEM,
     "--json-schema", JSON.stringify(OUTPUT_SCHEMA),
     "--tools", "", // pure vision question: no file, shell or web access
@@ -139,7 +210,7 @@ function analyzeWithClaudeCode({ image, mediaType, language }) {
       role: "user",
       content: [
         { type: "image", source: { type: "base64", media_type: mediaType, data: image } },
-        { type: "text", text: `Target language: ${language}` },
+        { type: "text", text: userText(language, frame) },
       ],
     },
   };
@@ -207,7 +278,7 @@ function analyzeWithClaudeCode({ image, mediaType, language }) {
       if (!parsed || !Array.isArray(parsed.objects)) {
         return reject(new HttpError(502, "The model returned labels in an unreadable format."));
       }
-      resolve(toClientObjects(parsed.objects));
+      resolve(toClientObjects(parsed, frame));
     });
 
     child.stdin.end(JSON.stringify(message) + String.fromCharCode(10));
@@ -215,12 +286,15 @@ function analyzeWithClaudeCode({ image, mediaType, language }) {
 }
 
 /** Label the image through the Anthropic API, billed to an API key. */
-async function analyzeWithApi({ image, mediaType, language }) {
+async function analyzeWithApi({ image, mediaType, language, model }) {
+  const frame = frameFor({ image, mediaType });
   const response = await getApiClient().beta.messages.create({
-    model: MODEL,
+    model,
     max_tokens: 16000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
+    // Claude Haiku 5.5 has no server-side refusal fallback.
+    ...(model === "claude-haiku-5-5"
+      ? {}
+      : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }),
     output_config: {
       effort: "medium",
       format: { type: "json_schema", schema: OUTPUT_SCHEMA },
@@ -231,7 +305,7 @@ async function analyzeWithApi({ image, mediaType, language }) {
         role: "user",
         content: [
           { type: "image", source: { type: "base64", media_type: mediaType, data: image } },
-          { type: "text", text: `Target language: ${language}` },
+          { type: "text", text: userText(language, frame) },
         ],
       },
     ],
@@ -252,7 +326,8 @@ async function analyzeWithApi({ image, mediaType, language }) {
   } catch {
     throw new HttpError(502, "The model returned labels in an unreadable format.");
   }
-  return toClientObjects(Array.isArray(parsed.objects) ? parsed.objects : []);
+  if (!Array.isArray(parsed.objects)) parsed.objects = [];
+  return toClientObjects(parsed, frame);
 }
 
 class HttpError extends Error {
@@ -263,7 +338,7 @@ class HttpError extends Error {
 }
 
 function validate(body) {
-  const { image, mediaType, language } = body ?? {};
+  const { image, mediaType, language, model } = body ?? {};
   if (typeof image !== "string" || image.length === 0) {
     throw new HttpError(400, "No image was sent.");
   }
@@ -274,12 +349,19 @@ function validate(body) {
   // The language name goes into the prompt, so keep it to a plain name.
   const cleaned = language.replace(/[^\p{L}\p{M} ()'-]/gu, "").trim().slice(0, 60);
   if (!cleaned) throw new HttpError(400, "Pick a language first.");
-  return { image, mediaType, language: cleaned };
+  if (model !== undefined && !MODELS.some((m) => m.id === model)) {
+    throw new HttpError(400, "That model is not available. Pick another from the list.");
+  }
+  return { image, mediaType, language: cleaned, model: model ?? DEFAULT_MODEL };
 }
 
 const app = express();
 app.use(express.json({ limit: "15mb" }));
 app.use(express.static(path.join(here, "public")));
+
+app.get("/api/models", (_req, res) => {
+  res.json({ models: MODELS, default: DEFAULT_MODEL });
+});
 
 app.post("/api/analyze", async (req, res) => {
   try {
