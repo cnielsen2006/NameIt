@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NameIt - learn words from any picture</title>
+  <meta name="description" content="Drop in a photo, pick a language, and learn the words for everything in it.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Crect x='8' y='8' width='16' height='16' rx='3' fill='none' stroke='%23fff' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <span class="brand-name">NameIt</span>
+      <span class="demo-badge" id="demoBadge" hidden>demo</span>
+    </div>
+
+    <div class="controls">
+      <div class="field">
+        <label for="lang">Language</label>
+        <select id="lang"></select>
+        <input id="langOther" type="text" placeholder="Type a language" autocomplete="off" aria-label="Other language name" hidden>
+      </div>
+
+      <div class="seg" id="modeSeg" role="group" aria-label="Mode">
+        <button type="button" data-mode="explore" aria-pressed="true">Explore</button>
+        <button type="button" data-mode="drill" aria-pressed="false">Drill</button>
+      </div>
+
+      <div class="seg" id="dirSeg" role="group" aria-label="Drill direction" hidden>
+        <button type="button" data-dir="recall" aria-pressed="true" title="See the object, recall the word">Object &rarr; word</button>
+        <button type="button" data-dir="find" aria-pressed="false" title="See the word, click the object">Word &rarr; object</button>
+      </div>
+
+      <button type="button" class="btn" id="pickBtn">Choose image</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="stage" id="stage" aria-label="Image">
+      <div class="dropzone" id="dropzone">
+        <div class="dz-icon" aria-hidden="true">
+          <svg viewBox="0 0 48 48" width="48" height="48" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="9" width="36" height="30" rx="5"/><circle cx="17" cy="20" r="3.5"/><path d="M6 33l10-9 8 7 6-5 12 10"/></svg>
+        </div>
+        <h1>Learn the words for everything in a picture</h1>
+        <p>Drop an image anywhere on this page, paste one from your clipboard, or pick a file. Then hover the boxes to learn the words.</p>
+        <div class="dz-actions">
+          <button type="button" class="btn primary" id="dzPick">Choose an image</button>
+          <button type="button" class="btn" id="sampleBtn" hidden>Use a sample image</button>
+        </div>
+      </div>
+
+      <div class="viewer" id="viewer" hidden>
+        <div class="imgwrap" id="imgwrap">
+          <img id="img" alt="Your uploaded image with highlighted objects" draggable="false">
+          <div class="overlay" id="overlay"></div>
+          <div class="tooltip" id="tooltip" hidden></div>
+          <div class="veil" id="veil" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel" id="panel" aria-label="Words" hidden>
+      <div class="card" id="card" aria-live="polite"></div>
+
+      <div class="drillbar" id="drillbar" hidden>
+        <div class="progress-row">
+          <span class="progress-text" id="progressText"></span>
+          <button type="button" class="btn small" id="resetBtn">Reset</button>
+        </div>
+        <div class="bar" role="progressbar" aria-label="Words known" id="bar"><div class="fill" id="fill"></div></div>
+        <div class="drill-actions">
+          <button type="button" class="btn" id="nextBtn">Next <kbd>N</kbd></button>
+          <span class="legend" aria-hidden="true">
+            <i class="sw s-unseen"></i>unseen <i class="sw s-again"></i>again <i class="sw s-known"></i>known
+          </span>
+        </div>
+      </div>
+
+      <div class="listwrap" id="listwrap" hidden>
+        <h2>Words</h2>
+        <ul class="wordlist" id="wordlist"></ul>
+      </div>
+    </aside>
+  </main>
+
+  <div class="drophint" aria-hidden="true"><div>Drop image to analyse</div></div>
+  <div class="toast" id="toast" role="status" hidden></div>
+  <input type="file" id="file" accept="image/*" hidden>
+
+  <script src="app.js"></script>
+</body>
+</html>
