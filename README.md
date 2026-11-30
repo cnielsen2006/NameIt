@@ -10,6 +10,7 @@ Drop in a photo, pick a language, and NameIt asks Claude to find every nameable 
 
 - **Any image.** Choose a file, drag one onto the page, or paste from the clipboard.
 - **25 languages plus any other.** Pick from the list or type a language name. Words in languages with grammatical gender come with their article ("la taza", "der Hund"), and non-Latin scripts get a romanization (猫 *neko*).
+- **Alternatives you'll also see.** Each word comes with up to four other accepted words, the kind a course like Duolingo also uses: the more general term ("la mesa" for "la mesa de centro"), common synonyms, and regional variants ("la nevera" in Spain, "la heladera" in Argentina). The speaker button reads the word and all its alternatives in turn; click a single alternative to hear just that one.
 - **Explore mode.** Hover a box to see both words; click to pin it and hear it spoken.
 - **Drill mode, self-paced.** Two directions:
   - *Object → word*: a box is highlighted, you recall the word, reveal it, and grade yourself **Again** or **Got it**.

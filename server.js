@@ -61,6 +61,7 @@ Naming:
 - "english": the everyday singular noun, lowercase, no article ("coffee mug", "traffic light").
 - "translation": the natural everyday word in the target language as a native speaker would say it, written in that language's normal script. Include the definite article when the language marks grammatical gender with articles (Spanish "la taza", German "der Hund", French "l'arbre"), since learners need the gender.
 - "romanization": for languages not written in Latin script, the standard romanization (pinyin with tone marks, Hepburn romaji, etc.). Otherwise an empty string.
+- "alternatives": other words a learner is likely to meet or be taught for the same object in the target language, the kind a course such as Duolingo would also accept. Include, when they exist: the more general term (Spanish "la mesa" for "la mesa de centro"), common synonyms, and widely used regional variants (Spanish "la computadora portátil" in Latin America, "el ordenador portátil" in Spain). Write each like "translation", with its article and its own romanization, and give a "note" of one to three English words on how it differs ("more general", "Latin America", "informal", "Spain"). Give at most four, most useful first. Use an empty list when the main word is the only natural one. Never repeat the main translation, and never invent rare or literal coinages.
 
 Boxes:
 - Each box is the tight axis-aligned rectangle around the whole visible extent of that one object.
@@ -82,12 +83,25 @@ const OUTPUT_SCHEMA = {
           english: { type: "string" },
           translation: { type: "string" },
           romanization: { type: "string" },
+          alternatives: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                word: { type: "string" },
+                romanization: { type: "string" },
+                note: { type: "string" },
+              },
+              required: ["word", "romanization", "note"],
+              additionalProperties: false,
+            },
+          },
           x1: { type: "integer" },
           y1: { type: "integer" },
           x2: { type: "integer" },
           y2: { type: "integer" },
         },
-        required: ["english", "translation", "romanization", "x1", "y1", "x2", "y2"],
+        required: ["english", "translation", "romanization", "alternatives", "x1", "y1", "x2", "y2"],
         additionalProperties: false,
       },
     },
@@ -155,6 +169,24 @@ function resolveFrame(parsed, asked) {
 
 const clamp01 = (n) => Math.min(1, Math.max(0, n));
 
+/** Up to four distinct alternative words, none repeating the main translation. */
+function cleanAlternatives(list, main) {
+  const seen = new Set([main.toLowerCase()]);
+  const out = [];
+  for (const a of Array.isArray(list) ? list : []) {
+    const word = String(a?.word ?? "").trim();
+    if (!word || seen.has(word.toLowerCase())) continue;
+    seen.add(word.toLowerCase());
+    out.push({
+      word,
+      romanization: String(a?.romanization ?? "").trim(),
+      note: String(a?.note ?? "").trim().slice(0, 40),
+    });
+    if (out.length === 4) break;
+  }
+  return out;
+}
+
 /** Model output (corner coordinates in some frame) -> the fractional boxes the front end draws. */
 function toClientObjects(parsed, asked) {
   const raw = parsed.objects.filter((o) => o && [o.x1, o.y1, o.x2, o.y2].every(Number.isFinite));
@@ -175,6 +207,7 @@ function toClientObjects(parsed, asked) {
       english,
       translation,
       romanization: String(o.romanization ?? "").trim(),
+      alternatives: cleanAlternatives(o.alternatives, translation),
       box: { x: left, y: top, w, h },
     });
   }

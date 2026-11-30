@@ -400,7 +400,8 @@ main.has-image { grid-template-columns: minmax(0, 1fr) 360px; }
 .r-tr { font-weight: 600; overflow-wrap: anywhere; }
 .r-rom { color: var(--accent); font-size: .85em; margin-left: 4px; font-weight: 400; }
 .r-sep { color: var(--muted); }
-.r-en { color: var(--muted); overflow-wrap: anywhere; }
+.r-en { color: var(--muted); overflow-wrap: normal; flex: none; max-width: 45%; }
+.r-tr { min-width: 0; }
 .masked {
   display: inline-block; min-width: 3.5em; letter-spacing: .15em; color: var(--muted);
   background: var(--surface-2); border-radius: 6px; padding: 0 8px; text-align: center;
@@ -490,3 +491,23 @@ body.dragging .drophint { display: flex; }
 
 .list-head { display: flex; align-items: center; justify-content: space-between; margin: 0 6px 6px 0; }
 .list-head h2 { margin-bottom: 0; }
+
+/* ---------------------------------------------------------------- alternative words */
+.tt-alt { font-size: .9rem; opacity: .85; margin-top: 2px; max-width: 18rem; }
+.r-alt { color: var(--muted); font-weight: 400; font-size: .85em; margin-left: 6px; }
+.w-alts { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.w-alts-label { font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+.alt {
+  display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+  margin: 0 6px 6px 0; padding: 5px 10px;
+  font: inherit; color: var(--text); text-align: left;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; cursor: pointer;
+}
+.alt:hover { border-color: var(--accent); }
+.alt-word { font-weight: 600; }
+.alt-rom { color: var(--accent); font-size: .85em; }
+.alt-note { color: var(--muted); font-size: .8em; }
+
+/* the word being read aloud */
+.w-tr.speaking { color: var(--accent); }
+.alt.speaking { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--surface-2)); }

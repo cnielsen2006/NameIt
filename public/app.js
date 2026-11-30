@@ -33,9 +33,9 @@
   const DEMO = params.has('demo') ? params.get('demo') : null; // '' for ?demo, 'error' / 'none' to force those states
 
   const DEMO_OBJECTS = [
-    { id: 0, english: 'desk', translation: 'el escritorio', romanization: '', box: { x: 0.05, y: 0.55, w: 0.9, h: 0.4 } },
+    { id: 0, english: 'desk', translation: 'el escritorio', romanization: '', alternatives: [{ word: 'la mesa', romanization: '', note: 'more general' }], box: { x: 0.05, y: 0.55, w: 0.9, h: 0.4 } },
     { id: 1, english: 'coffee mug', translation: 'la taza', romanization: '', box: { x: 0.12, y: 0.4, w: 0.15, h: 0.18 } },
-    { id: 2, english: 'laptop', translation: 'el portátil', romanization: '', box: { x: 0.35, y: 0.3, w: 0.35, h: 0.3 } },
+    { id: 2, english: 'laptop', translation: 'el portátil', romanization: '', alternatives: [{ word: 'la computadora portátil', romanization: '', note: 'Latin America' }, { word: 'el ordenador portátil', romanization: '', note: 'Spain' }], box: { x: 0.35, y: 0.3, w: 0.35, h: 0.3 } },
     { id: 3, english: 'plant', translation: 'la planta', romanization: 'la plan-ta', box: { x: 0.75, y: 0.1, w: 0.18, h: 0.4 } },
     { id: 4, english: 'lamp', translation: 'la lámpara', romanization: '', box: { x: 0.08, y: 0.08, w: 0.15, h: 0.3 } },
   ];
@@ -464,6 +464,18 @@
     veil.append(box);
   }
 
+  function normaliseAlternatives(list, main) {
+    const seen = new Set([String(main).toLowerCase()]);
+    const out = [];
+    for (const a of Array.isArray(list) ? list : []) {
+      const word = String((a && a.word) || '').trim();
+      if (!word || seen.has(word.toLowerCase())) continue;
+      seen.add(word.toLowerCase());
+      out.push({ word, romanization: String(a.romanization || '').trim(), note: String(a.note || '').trim() });
+    }
+    return out.slice(0, 4);
+  }
+
   function normalise(list) {
     const out = [];
     for (const raw of list) {
@@ -481,6 +493,7 @@
         english: String(raw.english == null ? '' : raw.english),
         translation: String(raw.translation == null ? '' : raw.translation),
         romanization: String(raw.romanization == null ? '' : raw.romanization),
+        alternatives: normaliseAlternatives(raw.alternatives, raw.translation),
         box: { x, y, w, h },
         area: w * h,
         status: 'unseen',
@@ -556,7 +569,7 @@
         delete entry.results[language]; // superseded pre-selector entry, if any
         entry.results[key] = state.analysedResult = {
           language,
-          objects: list.map(({ english, translation, romanization, box }) => ({ english, translation, romanization, box })),
+          objects: list.map(({ english, translation, romanization, alternatives, box }) => ({ english, translation, romanization, alternatives, box })),
           statuses: [],
         };
         store.put(entry);
@@ -665,6 +678,12 @@
         applyLang(t, state.analysedLanguage);
         o.rowTr.append(t);
         if (o.romanization) o.rowTr.append(el('span', 'r-rom', o.romanization));
+        if (o.alternatives.length) {
+          const alt = el('span', 'r-alt', 'or ' + o.alternatives.slice(0, 2).map((a) => a.word).join(', ') +
+            (o.alternatives.length > 2 ? '…' : ''));
+          applyLang(alt, state.analysedLanguage);
+          o.rowTr.append(alt);
+        }
       }
 
       o.rowEn.replaceChildren();
@@ -679,13 +698,17 @@
     }
   }
 
-  function speakerButton(text) {
+  function speakerButton(o) {
     const b = el('button', 'speak');
     b.type = 'button';
     b.setAttribute('aria-label', 'Pronounce');
     b.title = 'Pronounce';
     b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
-    b.addEventListener('click', () => speak(text));
+    b.addEventListener('click', () => speak(sayingsOf(o)));
+    if (o.alternatives.length) {
+      b.title = `Pronounce all ${o.alternatives.length + 1} words`;
+      b.setAttribute('aria-label', b.title);
+    }
     return b;
   }
 
@@ -694,10 +717,29 @@
     const main = el('div', 'word-main');
     const tr = el('div', 'w-tr', o.translation);
     applyLang(tr, state.analysedLanguage);
-    main.append(tr, speakerButton(o.translation));
+    tr.dataset.say = o.id + ':0';
+    main.append(tr, speakerButton(o));
     wrap.append(main);
     if (o.romanization) wrap.append(el('div', 'w-rom', o.romanization));
     if (withEnglish) wrap.append(el('div', 'w-en', o.english));
+    if (o.alternatives.length) {
+      const alts = el('div', 'w-alts');
+      alts.append(el('div', 'w-alts-label', 'Also accepted'));
+      for (const a of o.alternatives) {
+        const chip = el('button', 'alt');
+        chip.type = 'button';
+        chip.title = 'Pronounce ' + a.word;
+        const w = el('span', 'alt-word', a.word);
+        applyLang(w, state.analysedLanguage);
+        chip.append(w);
+        if (a.romanization) chip.append(el('span', 'alt-rom', a.romanization));
+        if (a.note) chip.append(el('span', 'alt-note', a.note));
+        chip.dataset.say = o.id + ':' + (o.alternatives.indexOf(a) + 1);
+        chip.addEventListener('click', () => speak([{ text: a.word, tag: chip.dataset.say }]));
+        alts.append(chip);
+      }
+      wrap.append(alts);
+    }
     return wrap;
   }
 
@@ -791,6 +833,11 @@
     applyLang(tr, state.analysedLanguage);
     tooltip.append(tr);
     if (o.romanization) tooltip.append(el('div', 'tt-rom', o.romanization));
+    if (o.alternatives.length) {
+      const alt = el('div', 'tt-alt', 'or ' + o.alternatives.map((a) => a.word).join(', '));
+      applyLang(alt, state.analysedLanguage);
+      tooltip.append(alt);
+    }
     tooltip.append(el('div', 'tt-en', o.english));
     tooltip.hidden = false;
 
@@ -852,7 +899,7 @@
     if (!o) return;
     if (!drilling()) {
       state.pinned = id;
-      speak(o.translation);
+      speak(sayingsOf(o));
       updateAll();
       return;
     }
@@ -1000,8 +1047,20 @@
   }
 
   const warnedNoVoice = new Set();
-  function speak(text) {
-    if (!canSpeak || !text) return;
+  // Everything to say for one object: the main word, then each alternative.
+  function sayingsOf(o) {
+    return [{ text: o.translation, tag: o.id + ':0' }]
+      .concat(o.alternatives.map((a, i) => ({ text: a.word, tag: o.id + ':' + (i + 1) })));
+  }
+
+  function markSpeaking(tag) {
+    for (const n of document.querySelectorAll('[data-say]')) n.classList.toggle('speaking', n.dataset.say === tag);
+  }
+
+  // what: a string, or a list of { text, tag } read one after another.
+  function speak(what) {
+    const items = (Array.isArray(what) ? what : [{ text: what, tag: '' }]).filter((x) => x && x.text);
+    if (!canSpeak || !items.length) return;
     const language = state.analysedLanguage;
     const code = codeFor(language);
     const voice = code ? chosenVoice(code) : null;
@@ -1015,11 +1074,16 @@
     }
     try {
       window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.voice = voice;
-      u.lang = voice.lang;
-      u.rate = prefs.rate;
-      window.speechSynthesis.speak(u);
+      markSpeaking(null);
+      items.forEach((item, i) => {
+        const u = new SpeechSynthesisUtterance(item.text);
+        u.voice = voice;
+        u.lang = voice.lang;
+        u.rate = prefs.rate;
+        u.onstart = () => markSpeaking(item.tag);
+        if (i === items.length - 1) u.onend = u.onerror = () => markSpeaking(null);
+        window.speechSynthesis.speak(u);
+      });
     } catch (e) { /* ignore */ }
   }
 
