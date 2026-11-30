@@ -18,6 +18,7 @@ Drop in a photo, pick a language, and NameIt asks Claude to find every nameable 
 - **Pronunciation with real voices.** Words are read by a voice trained for that language, never by an English voice guessing at foreign spelling. You can choose the voice and speed.
 - **Remembers your work.** Your last 12 images are kept in the browser, along with the labels for every language and model you've used and your drill progress. Reopening one is instant and costs no new request.
 - **Your choice of model.** Claude Opus 5.5 by default; Sonnet 5.5, Haiku 5.5 and Fable 5.2 are a drop-down away.
+- **Zoom and pan.** Scroll, pinch or use the + and − buttons to zoom up to 6×, drag to move around, and use the mini-map to jump. Boxes stay sharp and aligned at any zoom, and in Drill the view follows the object being asked about.
 - **Adjustable highlights.** Turn the box outlines and fill down until they barely show, or up for busy photos.
 - Works on narrow screens, follows your light or dark theme, and can be driven from the keyboard.
 
@@ -78,6 +79,8 @@ In the page, the sliders button at the top right holds the highlight and voice s
 | `1` | Again |
 | `N` | Next object |
 | `Tab` / `Enter` | Move between boxes and choose one (works in both modes) |
+| `+` / `-` / `0` | Zoom in, zoom out, show the whole picture (both modes) |
+| Arrow keys | Move around a zoomed picture (both modes) |
 
 ## Good to know
 

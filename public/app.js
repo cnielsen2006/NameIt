@@ -301,6 +301,8 @@
     };
     rememberCurrent(entry.id);
     img.src = entry.dataUrl;
+    miniImg.src = entry.thumb || entry.dataUrl;
+    view.s = 1; view.cx = 0.5; view.cy = 0.5;
     resetObjects();
     fitImage();
     renderHistory();
@@ -405,6 +407,201 @@
     const maxH = Math.max(260, window.innerHeight * 0.72);
     const scale = Math.min(1, availW / state.image.width, maxH / state.image.height);
     imgwrap.style.width = Math.max(1, Math.floor(state.image.width * scale)) + 'px';
+    imgwrap.style.aspectRatio = state.image.width + ' / ' + state.image.height;
+    applyZoom();
+  }
+
+  // ---------------------------------------------------------------- zoom and pan
+  // The view is a scale (1 = the whole picture) and the picture point shown at the centre of
+  // the frame, both as fractions, so it survives the frame being resized.
+  const ZOOM_MAX = 6;
+  const zoomlayer = $('zoomlayer'), minimap = $('minimap'), miniImg = $('miniImg'), miniView = $('miniView');
+  const view = { s: 1, cx: 0.5, cy: 0.5 };
+  let animTimer = 0;
+
+  function geom() {
+    const W = imgwrap.clientWidth || 1, H = imgwrap.clientHeight || 1;
+    return { W, H, s: view.s, tx: W / 2 - view.cx * W * view.s, ty: H / 2 - view.cy * H * view.s };
+  }
+
+  function clampView() {
+    view.s = Math.min(ZOOM_MAX, Math.max(1, view.s));
+    const half = 0.5 / view.s;
+    view.cx = Math.min(1 - half, Math.max(half, view.cx));
+    view.cy = Math.min(1 - half, Math.max(half, view.cy));
+  }
+
+  function animateNext() {
+    zoomlayer.classList.add('animate');
+    clearTimeout(animTimer);
+    animTimer = setTimeout(() => { zoomlayer.classList.remove('animate'); updateTooltip(); }, 260);
+  }
+
+  function applyZoom() {
+    clampView();
+    const g = geom();
+    zoomlayer.style.left = g.tx + 'px';
+    zoomlayer.style.top = g.ty + 'px';
+    zoomlayer.style.width = g.W * g.s + 'px';
+    zoomlayer.style.height = g.H * g.s + 'px';
+    const zoomed = view.s > 1.001;
+    imgwrap.classList.toggle('zoomed', zoomed);
+    $('zoomLevel').textContent = Math.round(view.s * 100) + '%';
+    $('zoomOut').disabled = !zoomed;
+    $('zoomFit').disabled = !zoomed;
+    $('zoomIn').disabled = view.s >= ZOOM_MAX - 0.001;
+    minimap.hidden = !zoomed;
+    if (zoomed) {
+      const half = 0.5 / view.s;
+      miniView.style.left = (view.cx - half) * 100 + '%';
+      miniView.style.top = (view.cy - half) * 100 + '%';
+      miniView.style.width = miniView.style.height = 100 / view.s + '%';
+    }
+    updateTooltip();
+  }
+
+  // Zoom to scale s, keeping the picture point under (px, py) in the frame where it is.
+  function zoomTo(s, px, py) {
+    const g = geom();
+    if (px === undefined) { px = g.W / 2; py = g.H / 2; }
+    const u = (px - g.tx) / (g.W * g.s), v = (py - g.ty) / (g.H * g.s);
+    const ns = Math.min(ZOOM_MAX, Math.max(1, s));
+    view.cx = u + (g.W / 2 - px) / (g.W * ns);
+    view.cy = v + (g.H / 2 - py) / (g.H * ns);
+    view.s = ns;
+    applyZoom();
+  }
+
+  function zoomStep(factor) { animateNext(); zoomTo(view.s * factor); }
+
+  function resetZoom(animate) {
+    if (animate) animateNext();
+    view.s = 1; view.cx = 0.5; view.cy = 0.5;
+    applyZoom();
+  }
+
+  // While zoomed in, bring an object into view (used when drilling and when picking from the list).
+  function ensureVisible(o) {
+    if (!o || view.s <= 1.001) return;
+    const half = 0.5 / view.s, { x, y, w, h } = o.box;
+    const inside = x >= view.cx - half && x + w <= view.cx + half && y >= view.cy - half && y + h <= view.cy + half;
+    if (inside) return;
+    if (w > 1.8 * half || h > 1.8 * half) view.s = Math.max(1, 0.9 / Math.max(w, h));
+    view.cx = x + w / 2;
+    view.cy = y + h / 2;
+    animateNext();
+    applyZoom();
+  }
+
+  function initZoom() {
+    $('zoomIn').addEventListener('click', () => zoomStep(1.5));
+    $('zoomOut').addEventListener('click', () => zoomStep(1 / 1.5));
+    $('zoomFit').addEventListener('click', () => resetZoom(true));
+
+    // Wheel or trackpad: zoom around the pointer. Zooming out at full view lets the page scroll.
+    imgwrap.addEventListener('wheel', (e) => {
+      if (!state.image || e.target.closest('.zoombar')) return;
+      if (e.deltaY > 0 && view.s <= 1.001) return;
+      e.preventDefault();
+      const r = imgwrap.getBoundingClientRect();
+      const step = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+      zoomTo(view.s * Math.exp(-step * (e.ctrlKey ? 0.01 : 0.0015)), e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+
+    // Drag to pan, two fingers to pinch. A drag must not also count as a click on a box.
+    const pointers = new Map();
+    let gesture = null;
+    let swallowClick = false;
+    const rel = (p) => { const r = imgwrap.getBoundingClientRect(); return { x: p.x - r.left, y: p.y - r.top }; };
+
+    const begin = () => {
+      const pts = [...pointers.values()];
+      const g = geom();
+      if (pts.length === 1) {
+        gesture = { kind: 'pan', x: pts[0].x, y: pts[0].y, cx: view.cx, cy: view.cy, moved: false };
+      } else if (pts.length === 2) {
+        const m = rel({ x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 });
+        gesture = {
+          kind: 'pinch', moved: true, s: view.s,
+          d: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1,
+          u: (m.x - g.tx) / (g.W * g.s), v: (m.y - g.ty) / (g.H * g.s),
+        };
+      } else {
+        gesture = null;
+      }
+    };
+
+    imgwrap.addEventListener('pointerdown', (e) => {
+      if (!state.image || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      if (e.target.closest('.zoombar, .minimap, .veil')) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      begin();
+    });
+
+    imgwrap.addEventListener('pointermove', (e) => {
+      if (!gesture || !pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const g = geom();
+      if (gesture.kind === 'pan') {
+        const dx = e.clientX - gesture.x, dy = e.clientY - gesture.y;
+        if (view.s <= 1.001) return; // nothing to pan
+        if (!gesture.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+        if (!gesture.moved) {
+          gesture.moved = true;
+          imgwrap.classList.add('panning');
+          try { imgwrap.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+          setHover(null);
+        }
+        view.cx = gesture.cx - dx / (g.W * view.s);
+        view.cy = gesture.cy - dy / (g.H * view.s);
+        applyZoom();
+      } else {
+        const pts = [...pointers.values()];
+        const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+        const m = rel({ x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 });
+        const ns = Math.min(ZOOM_MAX, Math.max(1, gesture.s * d / gesture.d));
+        view.s = ns;
+        view.cx = gesture.u + (g.W / 2 - m.x) / (g.W * ns);
+        view.cy = gesture.v + (g.H / 2 - m.y) / (g.H * ns);
+        applyZoom();
+      }
+    });
+
+    const end = (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.delete(e.pointerId);
+      if (gesture && gesture.moved) {
+        swallowClick = true;
+        setTimeout(() => { swallowClick = false; }, 0);
+      }
+      imgwrap.classList.remove('panning');
+      begin(); // one finger left after a pinch carries on panning from where it is
+    };
+    imgwrap.addEventListener('pointerup', end);
+    imgwrap.addEventListener('pointercancel', end);
+    imgwrap.addEventListener('click', (e) => {
+      if (swallowClick) { e.stopPropagation(); e.preventDefault(); swallowClick = false; }
+    }, true);
+
+    // Mini-map: click or drag to move the view.
+    const moveTo = (e) => {
+      const r = minimap.getBoundingClientRect();
+      view.cx = (e.clientX - r.left) / r.width;
+      view.cy = (e.clientY - r.top) / r.height;
+      applyZoom();
+    };
+    minimap.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      minimap.setPointerCapture(e.pointerId);
+      animateNext();
+      moveTo(e);
+      const move = (ev) => moveTo(ev);
+      const up = () => { minimap.removeEventListener('pointermove', move); minimap.removeEventListener('pointerup', up); };
+      minimap.addEventListener('pointermove', move);
+      minimap.addEventListener('pointerup', up);
+    });
+
+    applyZoom();
   }
 
   // ---------------------------------------------------------------- analysis
@@ -607,7 +804,7 @@
       b.style.zIndex = String(o.z);
       b.addEventListener('mouseenter', () => setHover(o.id));
       b.addEventListener('mouseleave', () => setHover(null));
-      b.addEventListener('focus', () => setHover(o.id));
+      b.addEventListener('focus', () => { setHover(o.id); if (b.matches(':focus-visible')) ensureVisible(o); });
       b.addEventListener('blur', () => setHover(null));
       b.addEventListener('click', (e) => { e.stopPropagation(); activate(o.id, 'box'); });
       b.addEventListener('keydown', (e) => {
@@ -841,9 +1038,14 @@
     tooltip.append(el('div', 'tt-en', o.english));
     tooltip.hidden = false;
 
-    const W = imgwrap.clientWidth, H = imgwrap.clientHeight;
+    const z = geom();
+    const W = z.W, H = z.H;
     const tw = tooltip.offsetWidth, th = tooltip.offsetHeight;
-    const bx = o.box.x * W, by = o.box.y * H, bw = o.box.w * W, bh = o.box.h * H;
+    // the box as shown, clipped to the visible frame
+    let bx = z.tx + o.box.x * W * z.s, by = z.ty + o.box.y * H * z.s;
+    let bw = o.box.w * W * z.s, bh = o.box.h * H * z.s;
+    const x2 = Math.min(W, bx + bw), y2 = Math.min(H, by + bh);
+    bx = Math.max(0, bx); by = Math.max(0, by); bw = Math.max(0, x2 - bx); bh = Math.max(0, y2 - by);
     let left = bx + bw / 2 - tw / 2;
     left = Math.max(4, Math.min(left, W - tw - 4));
     let top = by - th - 8;
@@ -897,6 +1099,7 @@
   function activate(id, source) {
     const o = state.objects[id];
     if (!o) return;
+    if (source === 'list' && !(drilling() && state.dir === 'find')) ensureVisible(o);
     if (!drilling()) {
       state.pinned = id;
       speak(sayingsOf(o));
@@ -961,6 +1164,7 @@
     if (state.dir === 'recall') {
       state.current = chooseNext(state.current);
       state.revealed = false;
+      if (state.current !== null) ensureVisible(state.objects[state.current]);
     } else {
       state.target = chooseNext(state.target);
     }
@@ -1206,6 +1410,7 @@
   // ---------------------------------------------------------------- wiring
   function wire() {
     initSettings();
+    initZoom();
     $('pickBtn').addEventListener('click', () => fileInput.click());
     $('dzPick').addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', () => {
@@ -1292,6 +1497,21 @@
       if (e.key === 'Escape') {
         if (!drilling() && state.pinned !== null) { state.pinned = null; updateAll(); }
         return;
+      }
+      if (state.image && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const onBox = t && t.classList && t.classList.contains('box');
+        if (e.key === '+' || e.key === '=') { zoomStep(1.5); e.preventDefault(); return; }
+        if (e.key === '-' || e.key === '_') { zoomStep(1 / 1.5); e.preventDefault(); return; }
+        if (e.key === '0') { resetZoom(true); e.preventDefault(); return; }
+        const pan = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        if (pan && view.s > 1.001 && !onBox) {
+          view.cx += pan[0] * 0.15 / view.s;
+          view.cy += pan[1] * 0.15 / view.s;
+          animateNext();
+          applyZoom();
+          e.preventDefault();
+          return;
+        }
       }
       if (state.view !== 'results' || !drilling()) return;
       switch (e.key) {

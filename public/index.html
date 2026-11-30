@@ -80,8 +80,22 @@
 
       <div class="viewer" id="viewer" hidden>
         <div class="imgwrap" id="imgwrap">
-          <img id="img" alt="Your uploaded image with highlighted objects" draggable="false">
-          <div class="overlay" id="overlay"></div>
+          <div class="zoomlayer" id="zoomlayer">
+            <img id="img" alt="Your uploaded image with highlighted objects" draggable="false">
+            <div class="overlay" id="overlay"></div>
+          </div>
+          <div class="minimap" id="minimap" hidden title="Click or drag to move around the picture">
+            <img id="miniImg" alt="" draggable="false">
+            <div class="mini-view" id="miniView"></div>
+          </div>
+          <div class="zoombar" id="zoombar" role="group" aria-label="Zoom">
+            <button type="button" id="zoomOut" aria-label="Zoom out" title="Zoom out (-)">&minus;</button>
+            <span class="zoom-level" id="zoomLevel">100%</span>
+            <button type="button" id="zoomIn" aria-label="Zoom in" title="Zoom in (+). You can also scroll, or pinch on a touch screen.">+</button>
+            <button type="button" id="zoomFit" aria-label="Show the whole picture" title="Show the whole picture (0)">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+            </button>
+          </div>
           <div class="tooltip" id="tooltip" hidden></div>
           <div class="veil" id="veil" hidden></div>
         </div>

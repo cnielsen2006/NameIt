@@ -189,7 +189,14 @@ main.has-image { grid-template-columns: minmax(0, 1fr) 360px; }
   background: var(--surface-2);
   box-shadow: var(--shadow);
 }
-.imgwrap img { display: block; width: 100%; height: auto; border-radius: 12px; user-select: none; }
+/* The frame keeps the image's aspect ratio (set in fitImage); the zoom layer inside it is
+   sized and positioned by applyZoom, so boxes are laid out, not scaled, and stay crisp. */
+.imgwrap { overflow: hidden; touch-action: pan-y; }
+.imgwrap.zoomed { cursor: grab; touch-action: none; }
+.imgwrap.panning, .imgwrap.panning .box { cursor: grabbing; }
+.zoomlayer { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 0; }
+.zoomlayer.animate { transition: left .22s ease, top .22s ease, width .22s ease, height .22s ease; }
+.zoomlayer img { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
 .overlay { position: absolute; inset: 0; }
 
 .box {
@@ -511,3 +518,35 @@ body.dragging .drophint { display: flex; }
 /* the word being read aloud */
 .w-tr.speaking { color: var(--accent); }
 .alt.speaking { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--surface-2)); }
+
+/* ---------------------------------------------------------------- zoom controls */
+.zoombar {
+  position: absolute; right: 10px; bottom: 10px; z-index: 1500;
+  display: flex; align-items: center; gap: 2px; padding: 3px; line-height: normal;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
+  backdrop-filter: blur(6px);
+}
+.zoombar button {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text); font: 600 18px/1 system-ui, sans-serif; cursor: pointer;
+}
+.zoombar button:hover:not(:disabled) { background: var(--surface-2); }
+.zoombar button:disabled { opacity: .35; cursor: default; }
+.zoom-level { min-width: 3.2em; text-align: center; font-size: .8rem; font-variant-numeric: tabular-nums; color: var(--muted); }
+.minimap {
+  position: absolute; left: 10px; bottom: 10px; z-index: 1500; width: 132px; line-height: 0;
+  border: 2px solid rgba(255, 255, 255, .85); border-radius: 6px; overflow: hidden;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .45); cursor: pointer; touch-action: none;
+}
+.minimap img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
+.mini-view {
+  position: absolute; box-sizing: border-box; pointer-events: none;
+  border: 2px solid #fff; box-shadow: 0 0 0 999px rgba(0, 0, 0, .4);
+}
+@media (max-width: 520px) { .minimap { width: 96px; } }
+
+/* the word card and drill bar keep their size; a long word list scrolls instead of squeezing them */
+.panel > .card, .panel > .drillbar { flex: none; }
+.panel > .listwrap { min-height: 0; overflow-y: auto; }

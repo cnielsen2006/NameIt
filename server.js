@@ -28,7 +28,8 @@ if (AUTH !== "claude-code" && AUTH !== "api") {
   console.error(`NAMEIT_AUTH must be "claude-code" or "api", not "${AUTH}".`);
   process.exit(1);
 }
-const CLAUDE_TIMEOUT_MS = 180_000;
+// A full chart of 60+ items with alternatives takes a few minutes to write out.
+const CLAUDE_TIMEOUT_MS = 360_000;
 
 let apiClient;
 const getApiClient = () => (apiClient ??= new Anthropic());
@@ -53,9 +54,12 @@ Given an image and a target language, find the distinct, nameable physical thing
 
 What to include:
 - Concrete objects, animals, people (by generic role: "woman", "child", "cyclist"), furniture, food, vehicles, clothing, plants, and prominent scene elements ("sky", "river", "road") when they occupy a clear region.
-- Aim for the 5 to 25 most clearly visible and useful items. Prefer a clean, confident set over an exhaustive one.
+- How many depends on the kind of image:
+  - A photo or drawing of a scene: aim for the 5 to 40 most clearly visible and useful items. Prefer a clean, confident set over an exhaustive one.
+  - A chart, poster, vocabulary sheet, catalogue or labelled diagram that presents a collection of separate items (a chart of animals, a page of fruits, the parts of a bicycle): label every item it shows, however many there are. Work through it systematically, row by row or region by region, and check before answering that none were skipped. There is no upper limit.
 - When several of the same thing appear, label the one or two clearest instances, not every one.
-- Skip anything you cannot localize with confidence, and skip text, logos and brand names.
+- Printed captions next to items (as on a chart) are a reliable guide to what each item is; use them. Box the pictured item itself, not its caption.
+- Skip anything you cannot localize with confidence. Do not label text, logos or brand names as objects in their own right.
 
 Naming:
 - "english": the everyday singular noun, lowercase, no article ("coffee mug", "traffic light").
@@ -321,9 +325,10 @@ function analyzeWithClaudeCode({ image, mediaType, language, model }) {
 /** Label the image through the Anthropic API, billed to an API key. */
 async function analyzeWithApi({ image, mediaType, language, model }) {
   const frame = frameFor({ image, mediaType });
-  const response = await getApiClient().beta.messages.create({
+  // Streamed so a long answer (a full chart) is not cut off by the non-streaming time limit.
+  const response = await getApiClient().beta.messages.stream({
     model,
-    max_tokens: 16000,
+    max_tokens: 64000,
     // Claude Haiku 5.5 has no server-side refusal fallback.
     ...(model === "claude-haiku-5-5"
       ? {}
@@ -342,7 +347,7 @@ async function analyzeWithApi({ image, mediaType, language, model }) {
         ],
       },
     ],
-  });
+  }).finalMessage();
 
   if (response.stop_reason === "refusal") {
     throw new HttpError(422, "The model declined to label this image. Try a different one.");
