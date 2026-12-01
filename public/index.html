@@ -39,6 +39,7 @@
       </div>
 
       <button type="button" class="btn" id="pickBtn">Choose image</button>
+      <button type="button" class="btn" id="wordsBtn" title="Type or paste a list of words to translate and drill">Word list</button>
 
       <div class="settings">
         <button type="button" class="btn icon-btn" id="settingsBtn" aria-label="Settings" title="Settings" aria-expanded="false" aria-controls="settingsPanel">
@@ -46,11 +47,16 @@
         </button>
         <div class="settings-panel" id="settingsPanel" hidden>
           <h2>Highlights</h2>
+          <label class="set-row"><span>Shape</span>
+            <select id="setShape">
+              <option value="lasso">Trace the object</option>
+              <option value="box">Rectangle</option>
+            </select></label>
           <label class="set-row"><span>Outline</span>
             <input type="range" id="setLine" min="0" max="100" step="5"><output id="setLineOut"></output></label>
           <label class="set-row"><span>Fill</span>
             <input type="range" id="setFill" min="0" max="50" step="2"><output id="setFillOut"></output></label>
-          <p class="set-note">Boxes always brighten when you hover or select them.</p>
+          <p class="set-note">Highlights always brighten when you hover or select them. Labels saved before tracing was added stay rectangles until you Re-label.</p>
 
           <h2>Pronunciation</h2>
           <label class="set-row"><span>Voice</span>
@@ -72,8 +78,10 @@
         </div>
         <h1>Learn the words for everything in a picture</h1>
         <p>Drop an image anywhere on this page, paste one from your clipboard, or pick a file. Then hover the boxes to learn the words.</p>
+        <p>Or start from your own words: type or paste a list, one per line, and NameIt translates them.</p>
         <div class="dz-actions">
           <button type="button" class="btn primary" id="dzPick">Choose an image</button>
+          <button type="button" class="btn" id="dzWords">Type a word list</button>
           <button type="button" class="btn" id="sampleBtn" hidden>Use a sample image</button>
         </div>
       </div>
@@ -102,7 +110,7 @@
       </div>
 
       <div class="history" id="history" hidden>
-        <h2>Recent images</h2>
+        <h2>Recent</h2>
         <ul class="history-list" id="historyList"></ul>
       </div>
     </section>
@@ -118,6 +126,8 @@
         <div class="bar" role="progressbar" aria-label="Words known" id="bar"><div class="fill" id="fill"></div></div>
         <div class="drill-actions">
           <button type="button" class="btn" id="nextBtn">Next <kbd>N</kbd></button>
+          <button type="button" class="btn mic" id="micBtn" aria-pressed="false" hidden
+            title="Say each word aloud; NameIt moves on when it's right"><span class="mic-dot" aria-hidden="true"></span><span id="micLabel">Answer aloud</span> <kbd>M</kbd></button>
           <span class="legend" aria-hidden="true">
             <i class="sw s-unseen"></i>unseen <i class="sw s-again"></i>again <i class="sw s-known"></i>known
           </span>
@@ -135,6 +145,20 @@
   </main>
 
   <div class="drophint" aria-hidden="true"><div>Drop image to analyse</div></div>
+  <dialog class="words-dialog" id="wordsDialog" aria-labelledby="wordsTitle">
+    <form id="wordsForm">
+      <h2 id="wordsTitle">Word list</h2>
+      <p class="words-help">One word or short phrase per line, in English or any other language. NameIt translates them into the language you're learning, then you explore and drill them just like the objects in a picture.</p>
+      <label for="wordsText" class="sr-only">Words, one per line</label>
+      <textarea id="wordsText" rows="12" spellcheck="true" autocomplete="off" placeholder="cat&#10;kitchen table&#10;to run&#10;red"></textarea>
+      <p class="words-count" id="wordsCount" aria-live="polite"></p>
+      <div class="btn-row">
+        <button type="button" class="btn" id="wordsCancel">Cancel</button>
+        <button type="submit" class="btn primary" id="wordsGo">Translate</button>
+      </div>
+    </form>
+  </dialog>
+
   <div class="toast" id="toast" role="status" hidden></div>
   <input type="file" id="file" accept="image/*" hidden>
 

@@ -550,3 +550,97 @@ body.dragging .drophint { display: flex; }
 /* the word card and drill bar keep their size; a long word list scrolls instead of squeezing them */
 .panel > .card, .panel > .drillbar { flex: none; }
 .panel > .listwrap { min-height: 0; overflow-y: auto; }
+
+/* ---------------------------------------------------------------- answering aloud */
+.btn.mic { display: inline-flex; align-items: center; gap: 6px; }
+.btn.mic[hidden] { display: none; }
+.mic-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+.btn.mic[aria-pressed="true"] { border-color: var(--bad); }
+.btn.mic[aria-pressed="true"] .mic-dot { background: var(--bad); }
+.btn.mic.live .mic-dot { animation: mic-pulse 1.2s ease-out infinite; }
+@keyframes mic-pulse {
+  0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--bad) 70%, transparent); }
+  100% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--bad) 0%, transparent); }
+}
+.listen-line { min-height: 1.5em; margin: 2px 0 10px; color: var(--muted); font-size: 1.05rem; }
+.listen-line.live { color: var(--text); }
+@media (prefers-reduced-motion: reduce) { .btn.mic.live .mic-dot { animation: none; } }
+
+/* ---------------------------------------------------------------- traced outlines
+   With "Trace the object" on (html.traced), a box that has an outline hides its rectangle
+   and draws the polygon instead. The box stays as the positioned, focusable element, but
+   only the polygon takes the pointer, so overlapping objects are picked by their real shape. */
+.shape { display: none; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.traced .box.has-shape,
+.traced .box.has-shape:hover, .traced .box.has-shape.hl, .traced .box.has-shape.pinned,
+.traced .box.has-shape.active, .traced .box.has-shape.wrong {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+.traced .box.has-shape.active { animation: none; }
+.traced .box.has-shape .shape {
+  display: block;
+  /* dark halo keeps the line readable on light and dark images */
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, var(--box-ring, .3)));
+}
+.shape polygon {
+  fill: color-mix(in srgb, var(--c) var(--box-fill, 4%), transparent);
+  stroke: color-mix(in srgb, var(--c) var(--box-line, 55%), transparent);
+  stroke-width: 2px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  pointer-events: all;
+  cursor: pointer;
+  transition: fill .12s, stroke .12s, stroke-width .12s;
+}
+.imgwrap.panning .shape polygon { cursor: grabbing; }
+.box.s-again .shape polygon { stroke: var(--c); stroke-dasharray: 6 4; }
+.box.s-known .shape polygon { stroke: var(--c); fill: color-mix(in srgb, var(--c) var(--box-fill-known, 14%), transparent); }
+.box:hover .shape polygon, .box.hl .shape polygon {
+  stroke: var(--c); stroke-width: 3px;
+  fill: color-mix(in srgb, var(--c) 24%, transparent);
+}
+.traced .box.has-shape:hover .shape, .traced .box.has-shape.hl .shape, .traced .box.has-shape.pinned .shape {
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, .8)) drop-shadow(0 0 4px color-mix(in srgb, var(--c) 60%, transparent));
+}
+.box.pinned .shape polygon { stroke: var(--c); stroke-width: 3px; fill: color-mix(in srgb, var(--c) 30%, transparent); }
+.box.active .shape polygon { stroke: var(--c); stroke-width: 3px; fill: color-mix(in srgb, var(--c) 30%, transparent); }
+.traced .box.has-shape.active .shape { animation: shape-pulse 1.1s ease-out infinite; }
+.box.wrong .shape polygon { fill: color-mix(in srgb, var(--bad) 45%, transparent); stroke: var(--bad); }
+@keyframes shape-pulse {
+  0%   { filter: drop-shadow(0 0 1px rgba(0, 0, 0, .8)) drop-shadow(0 0 0 rgba(255, 255, 255, .95)); }
+  100% { filter: drop-shadow(0 0 1px rgba(0, 0, 0, .8)) drop-shadow(0 0 10px rgba(255, 255, 255, 0)); }
+}
+@media (prefers-reduced-motion: reduce) { .traced .box.has-shape.active .shape { animation: none; } }
+
+/* ---------------------------------------------------------------- word list dialog */
+.words-dialog {
+  width: min(520px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.words-dialog::backdrop { background: rgba(10, 12, 20, .45); }
+.words-dialog h2 { margin: 0 0 6px; font-size: 1.15rem; }
+.words-help { margin: 0 0 12px; color: var(--muted); font-size: .92rem; line-height: 1.45; }
+.words-dialog textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 220px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: 1rem/1.5 var(--font);
+  resize: vertical;
+}
+.words-dialog textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.words-count { min-height: 1.3em; margin: 6px 0 12px; color: var(--muted); font-size: .88rem; }
+.words-count.bad { color: var(--bad-text); }
+.words-dialog .btn-row { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }

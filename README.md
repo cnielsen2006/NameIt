@@ -15,11 +15,12 @@ Drop in a photo, pick a language, and NameIt asks Claude to find every nameable 
 - **Drill mode, self-paced.** Two directions:
   - *Object → word*: a box is highlighted, you recall the word, reveal it, and grade yourself **Again** or **Got it**.
   - *Word → object*: you're shown a word and click the matching object.
+- **Answer aloud.** In *Object → word*, turn on **Answer aloud** and just say the word. Say it right and NameIt marks it known and moves to the next object. Say it wrong and it shows what it heard and listens again. The main word or any alternative counts, with or without the article ("taza" for "la taza").
 - **Pronunciation with real voices.** Words are read by a voice trained for that language, never by an English voice guessing at foreign spelling. You can choose the voice and speed.
 - **Remembers your work.** Your last 12 images are kept in the browser, along with the labels for every language and model you've used and your drill progress. Reopening one is instant and costs no new request.
 - **Your choice of model.** Claude Opus 5.5 by default; Sonnet 5.5, Haiku 5.5 and Fable 5.2 are a drop-down away.
 - **Zoom and pan.** Scroll, pinch or use the + and − buttons to zoom up to 6×, drag to move around, and use the mini-map to jump. Boxes stay sharp and aligned at any zoom, and in Drill the view follows the object being asked about.
-- **Adjustable highlights.** Turn the box outlines and fill down until they barely show, or up for busy photos.
+- **Traced highlights.** Each object is outlined along its own shape, like a lasso, not a rectangle, so overlapping objects are easy to tell apart and pick. Switch back to rectangles in Settings if you prefer, and turn the outline and fill down until they barely show, or up for busy photos.
 - Works on narrow screens, follows your light or dark theme, and can be driven from the keyboard.
 
 | Drill: recall the word, then grade yourself | Japanese, with romanization |
@@ -78,6 +79,7 @@ In the page, the sliders button at the top right holds the highlight and voice s
 | `2` | Got it |
 | `1` | Again |
 | `N` | Next object |
+| `M` | Answer aloud on or off |
 | `Tab` / `Enter` | Move between boxes and choose one (works in both modes) |
 | `+` / `-` / `0` | Zoom in, zoom out, show the whole picture (both modes) |
 | Arrow keys | Move around a zoomed picture (both modes) |
@@ -85,7 +87,8 @@ In the page, the sliders button at the top right holds the highlight and voice s
 ## Good to know
 
 - **Voices come from your browser.** Chrome includes Google voices for about a dozen languages; Microsoft Edge has natural voices for many more. On Windows you can add voices under Settings › Time & language › Speech. If no voice exists for a language, NameIt says so and stays silent.
-- **Boxes are the model's estimate.** They are usually close but not pixel-exact. If a picture comes back badly placed, click **Re-label** above the word list to ask again.
+- **Answering aloud uses the browser's speech recognition.** It works in Chrome, Edge and Safari but not in Firefox or Brave. Chrome and Edge send the audio to Google's or Microsoft's speech service, so you need to be online. The first time, the browser asks for permission to use the microphone.
+- **Boxes and outlines are the model's estimate.** They are usually close but not pixel-exact. Pictures labelled before outlines were added show rectangles until you Re-label them. If a picture comes back badly placed, click **Re-label** above the word list to ask again.
 - **Where your images go.** They are shrunk in the browser to at most 1568 pixels before upload, sent to Claude for labelling, and saved only in this browser's storage. The server keeps nothing. Clearing the site's data removes them, and each browser keeps its own list.
 
 ## How it works

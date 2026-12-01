@@ -34,9 +34,11 @@
 
   const DEMO_OBJECTS = [
     { id: 0, english: 'desk', translation: 'el escritorio', romanization: '', alternatives: [{ word: 'la mesa', romanization: '', note: 'more general' }], box: { x: 0.05, y: 0.55, w: 0.9, h: 0.4 } },
-    { id: 1, english: 'coffee mug', translation: 'la taza', romanization: '', box: { x: 0.12, y: 0.4, w: 0.15, h: 0.18 } },
+    { id: 1, english: 'coffee mug', translation: 'la taza', romanization: '', box: { x: 0.12, y: 0.4, w: 0.15, h: 0.18 },
+      outline: [[0.13, 0.41], [0.24, 0.41], [0.245, 0.45], [0.27, 0.46], [0.27, 0.52], [0.245, 0.53], [0.24, 0.575], [0.13, 0.575]] },
     { id: 2, english: 'laptop', translation: 'el portátil', romanization: '', alternatives: [{ word: 'la computadora portátil', romanization: '', note: 'Latin America' }, { word: 'el ordenador portátil', romanization: '', note: 'Spain' }], box: { x: 0.35, y: 0.3, w: 0.35, h: 0.3 } },
-    { id: 3, english: 'plant', translation: 'la planta', romanization: 'la plan-ta', box: { x: 0.75, y: 0.1, w: 0.18, h: 0.4 } },
+    { id: 3, english: 'plant', translation: 'la planta', romanization: 'la plan-ta', box: { x: 0.75, y: 0.1, w: 0.18, h: 0.4 },
+      outline: [[0.84, 0.1], [0.92, 0.25], [0.88, 0.33], [0.9, 0.5], [0.78, 0.5], [0.8, 0.33], [0.76, 0.25]] },
     { id: 4, english: 'lamp', translation: 'la lámpara', romanization: '', box: { x: 0.08, y: 0.08, w: 0.15, h: 0.3 } },
   ];
 
@@ -48,6 +50,7 @@
   const langSel = $('lang'), langOther = $('langOther'), fileInput = $('file'), toast = $('toast');
   const modeSeg = $('modeSeg'), dirSeg = $('dirSeg');
   const progressText = $('progressText'), fill = $('fill'), bar = $('bar'), nextBtn = $('nextBtn'), resetBtn = $('resetBtn');
+  const micBtn = $('micBtn'), micLabel = $('micLabel');
 
   // ---------------------------------------------------------------- state
   const state = {
@@ -64,7 +67,8 @@
     pinned: null,
     current: null,        // recall: object being quizzed
     revealed: false,
-    target: null,         // find: object whose word is shown
+    advancing: false,     // recall: answered correctly aloud, about to move on
+    target: null,        // find: object whose word is shown
     feedback: null,       // { ok, text }
     reqId: 0,
     abort: null,
@@ -257,16 +261,19 @@
       const isCurrent = !!state.entry && state.entry.id === entry.id;
       b.setAttribute('aria-current', String(isCurrent));
       const langs = [...new Set(Object.entries(entry.results || {}).map(([k, r]) => r.language || k))];
-      b.title = langs.length ? 'Labelled in ' + langs.join(', ') : 'Not labelled yet';
+      const isList = Array.isArray(entry.words);
+      const done = isList ? 'Translated into ' : 'Labelled in ';
+      b.title = (isList ? `Word list (${entry.words.length}): ${entry.words.slice(0, 6).join(', ')}${entry.words.length > 6 ? '…' : ''}\n` : '')
+        + (langs.length ? done + langs.join(', ') : isList ? 'Not translated yet' : 'Not labelled yet');
       const im = el('img');
       im.src = entry.thumb || entry.dataUrl;
-      im.alt = 'Saved image' + (langs.length ? ', labelled in ' + langs.join(', ') : '');
+      im.alt = (isList ? 'Saved word list' : 'Saved image') + (langs.length ? ', ' + done.toLowerCase() + langs.join(', ') : '');
       b.append(im);
       b.addEventListener('click', () => { if (!isCurrent) showEntry(entry); });
       const x = el('button', 'thumb-remove', '×');
       x.type = 'button';
-      x.title = 'Remove from recent images';
-      x.setAttribute('aria-label', 'Remove this image from recent images');
+      x.title = 'Remove from recent';
+      x.setAttribute('aria-label', `Remove this ${isList ? 'word list' : 'image'} from recent`);
       x.addEventListener('click', () => removeEntry(entry.id));
       li.append(b, x);
       list.append(li);
@@ -300,6 +307,10 @@
       height: entry.height,
     };
     rememberCurrent(entry.id);
+    const relabel = $('relabelBtn');
+    relabel.textContent = Array.isArray(entry.words) ? 'Re-translate' : 'Re-label';
+    relabel.title = Array.isArray(entry.words) ? 'Ask the model to translate the words again' : 'Ask the model to find and name the objects again';
+    img.alt = Array.isArray(entry.words) ? 'Your word list, one tile per word' : 'Your uploaded image with highlighted objects';
     img.src = entry.dataUrl;
     miniImg.src = entry.thumb || entry.dataUrl;
     view.s = 1; view.cx = 0.5; view.cy = 0.5;
@@ -399,6 +410,144 @@
       results: {},
     };
     showEntry(entry);
+  }
+
+  // ---------------------------------------------------------------- word lists
+  // A word list becomes a picture: the words drawn as a grid of tiles, one tile per word, and
+  // each tile is that word's box. Explore, both drill directions, zoom, history and the saved
+  // labels per language then work exactly as for a photo. The translations come from
+  // /api/translate instead of /api/analyze.
+  const MAX_WORDS = 150;
+  const MAX_WORD_LENGTH = 80;
+
+  /** The learner's text -> { words, error }: one entry per line, cleaned and de-duplicated. */
+  function parseWordList(text) {
+    let lines = String(text || '').split(/\r?\n/);
+    // A single line of comma- or semicolon-separated words is a list too.
+    if (lines.filter((l) => l.trim()).length === 1 && /[,;]/.test(text)) lines = text.split(/[,;]/);
+    const seen = new Set();
+    const words = [];
+    for (const line of lines) {
+      const word = line
+        .replace(/^\s*(?:[-*•·–]|\d+[.)])\s+/, '') // list bullets and numbering
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!word || seen.has(word.toLowerCase())) continue;
+      seen.add(word.toLowerCase());
+      words.push(word);
+    }
+    const long = words.find((w) => w.length > MAX_WORD_LENGTH);
+    let error = '';
+    if (!words.length) error = 'Type at least one word.';
+    else if (words.length > MAX_WORDS) error = `${words.length} words. Use at most ${MAX_WORDS} at a time.`;
+    else if (long) error = `"${long.slice(0, 30)}…" is too long. Use one word or short phrase per line.`;
+    return { words, error };
+  }
+
+  /** Tile grid for n words: picture size and each tile's box as fractions, by position only. */
+  function wordLayout(n) {
+    const cols = n <= 4 ? Math.max(1, n) : Math.min(8, Math.ceil(Math.sqrt(n * 1.6)));
+    const rows = Math.ceil(n / cols);
+    const scale = n <= 30 ? 2 : 1.25; // drawn larger than shown, so the text stays sharp when zoomed
+    const cellW = 300 * scale, cellH = 120 * scale, gap = 18 * scale, pad = 28 * scale;
+    const width = Math.round(pad * 2 + cols * cellW + (cols - 1) * gap);
+    const height = Math.round(pad * 2 + rows * cellH + (rows - 1) * gap);
+    const cells = [];
+    for (let i = 0; i < n; i++) {
+      const c = i % cols, r = Math.floor(i / cols);
+      const x = pad + c * (cellW + gap), y = pad + r * (cellH + gap);
+      cells.push({ px: { x, y, w: cellW, h: cellH }, box: { x: x / width, y: y / height, w: cellW / width, h: cellH / height } });
+    }
+    return { width, height, scale, cells };
+  }
+
+  /** The tile picture for a word list, as a PNG (text stays crisper than in a JPEG). */
+  function drawWordImage(words) {
+    const layout = wordLayout(words.length);
+    const c = document.createElement('canvas');
+    c.width = layout.width;
+    c.height = layout.height;
+    const g = c.getContext('2d');
+    g.fillStyle = '#eef0f6';
+    g.fillRect(0, 0, c.width, c.height);
+    const s = layout.scale;
+    words.forEach((word, i) => {
+      const { x, y, w, h } = layout.cells[i].px;
+      g.fillStyle = '#ffffff';
+      g.strokeStyle = '#cfd4e2';
+      g.lineWidth = 2 * s;
+      g.beginPath();
+      g.roundRect(x, y, w, h, 14 * s);
+      g.fill();
+      g.stroke();
+      // Largest size, from 40 down to 16, at which the word fits on at most two lines.
+      const maxW = w - 32 * s;
+      let lines = [word], size = 16;
+      for (let px = 40; px >= 16; px -= 2) {
+        g.font = `600 ${px * s}px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`;
+        const wrapped = [];
+        let line = '';
+        for (const part of word.split(' ')) {
+          const tryLine = line ? line + ' ' + part : part;
+          if (line && g.measureText(tryLine).width > maxW) { wrapped.push(line); line = part; } else line = tryLine;
+        }
+        wrapped.push(line);
+        if (wrapped.length <= 2 && wrapped.every((l) => g.measureText(l).width <= maxW)) { lines = wrapped; size = px; break; }
+        lines = wrapped.slice(0, 2);
+      }
+      g.font = `600 ${size * s}px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`;
+      g.fillStyle = '#1b2030';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      const lineH = size * s * 1.2;
+      lines.forEach((l, k) => {
+        let text = l;
+        while (text.length > 1 && g.measureText(text).width > maxW) text = text.slice(0, -2) + '…';
+        g.fillText(text, x + w / 2, y + h / 2 + (k - (lines.length - 1) / 2) * lineH);
+      });
+    });
+    return { dataUrl: c.toDataURL('image/png'), width: c.width, height: c.height };
+  }
+
+  async function setWords(words) {
+    // Same list (in the same order) again -> the same saved entry and its translations.
+    const id = 'words-' + (await hashOf(words.join('\n')));
+    let entry = await store.get(id);
+    if (!entry) {
+      const image = drawWordImage(words);
+      entry = {
+        id,
+        words,
+        dataUrl: image.dataUrl,
+        width: image.width,
+        height: image.height,
+        thumb: await makeThumb(image.dataUrl),
+        addedAt: Date.now(),
+        results: {},
+      };
+    }
+    showEntry(entry);
+  }
+
+  const isWordList = () => !!(state.entry && Array.isArray(state.entry.words));
+
+  function openWordsDialog(prefill) {
+    const dlg = $('wordsDialog');
+    const text = $('wordsText');
+    text.value = prefill != null ? prefill : (isWordList() ? state.entry.words.join('\n') : '');
+    updateWordsCount();
+    if (!dlg.open) dlg.showModal();
+    text.focus();
+    text.setSelectionRange(text.value.length, text.value.length);
+  }
+
+  function updateWordsCount() {
+    const { words, error } = parseWordList($('wordsText').value);
+    const count = $('wordsCount');
+    const empty = !$('wordsText').value.trim();
+    count.textContent = empty ? '' : error || `${words.length} word${words.length === 1 ? '' : 's'}`;
+    count.classList.toggle('bad', !empty && !!error);
+    $('wordsGo').disabled = !!error;
   }
 
   function fitImage() {
@@ -609,7 +758,7 @@
     state.objects = [];
     state.analysedResult = null;
     state.hover = state.pinned = state.current = state.target = null;
-    state.revealed = false;
+    state.revealed = false; state.advancing = false;
     state.feedback = null;
     overlay.replaceChildren();
     wordlist.replaceChildren();
@@ -634,10 +783,11 @@
     if (veil.hidden) return;
     const box = el('div', 'veil-card');
     box.setAttribute('role', state.view === 'error' ? 'alert' : 'status');
+    const words = isWordList();
     if (state.view === 'loading') {
       box.append(el('div', 'spinner'));
-      box.append(el('h2', '', 'Finding objects…'));
-      const sub = el('p', '', 'This usually takes 10 to 40 seconds.');
+      box.append(el('h2', '', words ? 'Translating your words…' : 'Finding objects…'));
+      const sub = el('p', '', words ? 'This usually takes 5 to 30 seconds.' : 'This usually takes 10 to 40 seconds.');
       box.append(sub);
       const t = el('p', '', '0s');
       box.append(t);
@@ -645,15 +795,17 @@
       state.elapsedTimer = setInterval(() => { t.textContent = Math.round((Date.now() - started) / 1000) + 's'; }, 1000);
     } else {
       const isErr = state.view === 'error';
-      box.append(el('h2', '', isErr ? 'Something went wrong' : 'No objects found'));
-      box.append(el('p', '', isErr ? state.error : 'Try a different picture, or one with clearer, larger objects.'));
+      box.append(el('h2', '', isErr ? 'Something went wrong' : words ? 'No words could be translated' : 'No objects found'));
+      box.append(el('p', '', isErr ? state.error : words
+        ? 'Check the spelling, or try other words.'
+        : 'Try a different picture, or one with clearer, larger objects.'));
       const row = el('div', 'btn-row');
       const retry = el('button', 'btn primary', 'Try again');
       retry.type = 'button';
       retry.addEventListener('click', () => analyze(true));
-      const other = el('button', 'btn', 'Choose another image');
+      const other = el('button', 'btn', words ? 'Edit the list' : 'Choose another image');
       other.type = 'button';
-      other.addEventListener('click', () => fileInput.click());
+      other.addEventListener('click', () => (words ? openWordsDialog() : fileInput.click()));
       row.append(retry, other);
       box.append(row);
       requestAnimationFrame(() => retry.focus({ preventScroll: true }));
@@ -671,6 +823,15 @@
       out.push({ word, romanization: String(a.romanization || '').trim(), note: String(a.note || '').trim() });
     }
     return out.slice(0, 4);
+  }
+
+  // The traced outline: at least three [x, y] points as fractions of the image, or null.
+  function normaliseOutline(pts) {
+    if (!Array.isArray(pts)) return null;
+    const out = pts
+      .filter((p) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+      .map((p) => [Math.min(Math.max(Number(p[0]), 0), 1), Math.min(Math.max(Number(p[1]), 0), 1)]);
+    return out.length >= 3 ? out : null;
   }
 
   function normalise(list) {
@@ -692,6 +853,7 @@
         romanization: String(raw.romanization == null ? '' : raw.romanization),
         alternatives: normaliseAlternatives(raw.alternatives, raw.translation),
         box: { x, y, w, h },
+        outline: normaliseOutline(raw.outline),
         area: w * h,
         status: 'unseen',
       });
@@ -699,7 +861,57 @@
     return out;
   }
 
+  /** POST JSON to the server; the parsed reply, or an Error with the server's own message. */
+  async function postJson(url, body, signal) {
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      throw new Error('Could not reach the server. Check your connection and try again.');
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* non-JSON body */ }
+    if (!res.ok) {
+      throw new Error((data && typeof data.error === 'string' && data.error) || `The server returned an error (${res.status}).`);
+    }
+    return data;
+  }
+
+  /** A word list's translations, each placed on its word's tile. */
+  async function requestWords(language, signal) {
+    const words = state.entry.words;
+    const cells = wordLayout(words.length).cells;
+    let data;
+    if (DEMO !== null) {
+      await sleep(800);
+      if (DEMO === 'error') throw new Error('Demo error: the translation service is unavailable.');
+      data = { objects: words.map((w) => ({ input: w, english: w, translation: `(${w})`, romanization: '', alternatives: [] })), unknown: [] };
+    } else {
+      data = await postJson('/api/translate', { words, language, model: getModel() || undefined }, signal);
+    }
+    if (!data || !Array.isArray(data.objects)) throw new Error('The server sent an unexpected response.');
+    const index = new Map(words.map((w, i) => [w.toLowerCase(), i]));
+    const unknown = Array.isArray(data.unknown) ? data.unknown : [];
+    if (unknown.length) {
+      const shown = unknown.slice(0, 5).map((w) => `"${w}"`).join(', ') + (unknown.length > 5 ? ` and ${unknown.length - 5} more` : '');
+      notify(`Couldn't translate ${shown}.`);
+    }
+    return data.objects
+      .map((o) => {
+        const i = index.get(String(o.input || '').toLowerCase());
+        return i === undefined ? null : { ...o, box: cells[i].box };
+      })
+      .filter(Boolean);
+  }
+
   async function requestObjects(language, signal) {
+    if (isWordList()) return requestWords(language, signal);
     if (DEMO !== null) {
       await sleep(1200);
       if (DEMO === 'error') throw new Error('Demo error: the vision service is unavailable.');
@@ -766,7 +978,8 @@
         delete entry.results[language]; // superseded pre-selector entry, if any
         entry.results[key] = state.analysedResult = {
           language,
-          objects: list.map(({ english, translation, romanization, alternatives, box }) => ({ english, translation, romanization, alternatives, box })),
+          objects: list.map(({ english, translation, romanization, alternatives, box, outline }) =>
+            ({ english, translation, romanization, alternatives, box, ...(outline ? { outline } : {}) })),
           statuses: [],
         };
         store.put(entry);
@@ -802,6 +1015,21 @@
       b.style.width = (o.box.w * 100) + '%';
       b.style.height = (o.box.h * 100) + '%';
       b.style.zIndex = String(o.z);
+      if (o.outline) {
+        // Drawn in the box's own 0-1 space and stretched with it, so it follows zoom and resize.
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('class', 'shape');
+        svg.setAttribute('viewBox', '0 0 1 1');
+        svg.setAttribute('preserveAspectRatio', 'none');
+        svg.setAttribute('aria-hidden', 'true');
+        const poly = document.createElementNS(ns, 'polygon');
+        poly.setAttribute('points', o.outline.map(([px, py]) =>
+          `${((px - o.box.x) / o.box.w).toFixed(4)},${((py - o.box.y) / o.box.h).toFixed(4)}`).join(' '));
+        svg.append(poly);
+        b.append(svg);
+        b.classList.add('has-shape');
+      }
       b.addEventListener('mouseenter', () => setHover(o.id));
       b.addEventListener('mouseleave', () => setHover(null));
       b.addEventListener('focus', () => { setHover(o.id); if (b.matches(':focus-visible')) ensureVisible(o); });
@@ -981,13 +1209,16 @@
         card.append(el('p', 'muted', 'Click an object in the image, or press Next for a random one.'));
       } else if (!state.revealed) {
         card.append(el('div', 'prompt', `What is this called in ${state.analysedLanguage}?`));
+        if (listen.on) card.append(el('div', 'listen-line'));
         card.append(primaryButton('Reveal (Space)', 'primary block', doReveal, true));
       } else {
         card.append(wordBlock(state.objects[state.current], true));
-        const g = el('div', 'grade');
-        g.append(primaryButton('Again (1)', 'again', () => grade('again'), false));
-        g.append(primaryButton('Got it (2)', 'good', () => grade('known'), true));
-        card.append(g);
+        if (!state.advancing) {
+          const g = el('div', 'grade');
+          g.append(primaryButton('Again (1)', 'again', () => grade('again'), false));
+          g.append(primaryButton('Got it (2)', 'good', () => grade('known'), true));
+          card.append(g);
+        }
       }
     } else if (state.target !== null) {
       card.append(el('div', 'prompt', 'Click the object that matches:'));
@@ -998,6 +1229,8 @@
       const f = el('div', 'feedback ' + (state.feedback.ok ? 'ok' : 'bad'), state.feedback.text);
       card.append(f);
     }
+
+    updateListenLine();
 
     if (hadFocus) {
       const target = card.querySelector('[data-primary]') || nextBtn;
@@ -1016,6 +1249,7 @@
     bar.setAttribute('aria-valuemax', String(total));
     bar.setAttribute('aria-valuenow', String(known));
     nextBtn.disabled = allKnown();
+    renderMic();
   }
 
   function updateTooltip() {
@@ -1074,6 +1308,7 @@
     renderDrillbar();
     updateTooltip();
     persistProgress();
+    syncListening();
   }
 
   // ---------------------------------------------------------------- interaction
@@ -1109,7 +1344,7 @@
     if (allKnown()) return;
     if (state.dir === 'recall') {
       state.current = id;
-      state.revealed = false;
+      state.revealed = false; state.advancing = false;
       state.feedback = null;
       updateAll();
     } else {
@@ -1147,11 +1382,11 @@
   }
 
   function grade(status) {
-    if (!drilling() || state.dir !== 'recall' || state.current === null || !state.revealed) return;
+    if (!drilling() || state.dir !== 'recall' || state.current === null || !state.revealed || state.advancing) return;
     const o = state.objects[state.current];
     o.status = status;
     state.current = null;
-    state.revealed = false;
+    state.revealed = false; state.advancing = false;
     state.feedback = status === 'known'
       ? { ok: true, text: `Got it: ${o.translation}` }
       : { ok: false, text: 'Marked for another try. Pick an object or press Next.' };
@@ -1161,9 +1396,11 @@
   function next() {
     if (!drilling() || state.view !== 'results') return;
     state.feedback = null;
+    clearTimeout(listen.timer);
+    listen.timer = 0;
     if (state.dir === 'recall') {
       state.current = chooseNext(state.current);
-      state.revealed = false;
+      state.revealed = false; state.advancing = false;
       if (state.current !== null) ensureVisible(state.objects[state.current]);
     } else {
       state.target = chooseNext(state.target);
@@ -1174,7 +1411,7 @@
   function resetDrill() {
     for (const o of state.objects) o.status = 'unseen';
     state.current = null;
-    state.revealed = false;
+    state.revealed = false; state.advancing = false;
     state.feedback = null;
     state.target = state.dir === 'find' ? chooseNext(null) : null;
     updateAll();
@@ -1185,7 +1422,7 @@
     state.mode = mode;
     state.pinned = null;
     state.current = null;
-    state.revealed = false;
+    state.revealed = false; state.advancing = false;
     state.feedback = null;
     state.target = mode === 'drill' && state.dir === 'find' ? chooseNext(null) : null;
     updateAll();
@@ -1195,7 +1432,7 @@
     if (state.dir === dir) return;
     state.dir = dir;
     state.current = null;
-    state.revealed = false;
+    state.revealed = false; state.advancing = false;
     state.feedback = null;
     state.target = dir === 'find' ? chooseNext(null) : null;
     updateAll();
@@ -1291,14 +1528,257 @@
     } catch (e) { /* ignore */ }
   }
 
+  // ---------------------------------------------------------------- answering aloud
+  // In Object → word drill the learner can say the word instead of revealing it.
+  // "Answer aloud" stays on from one object to the next until turned off.
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  const listen = {
+    on: false,     // the learner wants to answer aloud
+    rec: null,     // the recognition session now running
+    forId: null,   // the object that session is listening for
+    heard: '',     // what it has heard so far
+    timer: 0,      // a pause before moving on or listening again
+    empty: 0,      // sessions in a row that ended without hearing a word
+  };
+
+  // Leading articles that may be left off when answering ("taza" for "la taza").
+  const ARTICLES = new Set(['el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'le', 'l', 'les', 'une', 'des',
+    'der', 'die', 'das', 'den', 'dem', 'ein', 'eine', 'einen', 'il', 'lo', 'gli', 'uno', 'o', 'a', 'os', 'as', 'um',
+    'uma', 'de', 'het', 'een', 'en', 'ett', 'the', 'an']);
+  // Scripts written without spaces between words.
+  const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+  // Compare spoken and written words: no case, punctuation or Latin accents, and katakana read as hiragana.
+  function normSpeech(s) {
+    return String(s || '').toLowerCase()
+      .normalize('NFD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC')
+      .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60))
+      .replace(/[\p{P}\p{S}]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function editDistance(a, b) {
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i];
+      for (let j = 1; j <= b.length; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      }
+      prev = cur;
+    }
+    return prev[b.length];
+  }
+
+  // The accepted answers for an object: the word and each alternative, with and without the article.
+  function acceptedForms(o) {
+    const forms = new Set();
+    for (const w of [o.translation].concat(o.alternatives.map((a) => a.word))) {
+      const n = normSpeech(w);
+      if (!n) continue;
+      forms.add(n);
+      const parts = n.split(' ');
+      if (parts.length > 1 && ARTICLES.has(parts[0])) forms.add(parts.slice(1).join(' '));
+    }
+    return [...forms];
+  }
+
+  // Did the learner say one of the accepted answers? Allows a few extra words around it
+  // ("es la taza") and, for longer words, a letter or two of mishearing.
+  function saidMatches(said, o) {
+    const t = normSpeech(said);
+    if (!t) return false;
+    for (const f of acceptedForms(o)) {
+      if (UNSPACED.test(f)) {
+        if (t.replace(/ /g, '').includes(f.replace(/ /g, ''))) return true;
+        continue;
+      }
+      if ((' ' + t + ' ').includes(' ' + f + ' ')) return true;
+      if (f.length >= 5 && editDistance(t, f) <= (f.length >= 9 ? 2 : 1)) return true;
+    }
+    return false;
+  }
+
+  function listenWanted() {
+    return listen.on && drilling() && state.dir === 'recall' && state.view === 'results' &&
+      state.current !== null && !state.revealed && !allKnown();
+  }
+
+  function renderMic() {
+    const show = !!Recognition && state.view === 'results' && drilling() && state.dir === 'recall';
+    micBtn.hidden = !show;
+    micBtn.setAttribute('aria-pressed', String(listen.on));
+    micBtn.classList.toggle('live', !!listen.rec);
+    micLabel.textContent = listen.on ? 'Stop listening' : 'Answer aloud';
+  }
+
+  function updateListenLine() {
+    const line = card.querySelector('.listen-line');
+    if (!line) return;
+    line.classList.toggle('live', !!listen.rec);
+    line.textContent = listen.heard ? `“${listen.heard}”`
+      : listen.rec ? 'Listening… say the word.'
+      : listen.timer ? '' : 'Starting the microphone…';
+    applyLang(line, state.analysedLanguage);
+  }
+
+  function toggleListening() {
+    if (!Recognition) return;
+    listen.on = !listen.on;
+    listen.empty = 0;
+    if (listen.on && drilling() && state.dir === 'recall' && state.current === null && !state.revealed) {
+      next(); // nothing chosen yet: start with a random object
+      return;
+    }
+    if (listen.on) state.feedback = null;
+    updateAll();
+  }
+
+  function stopRecognition() {
+    const r = listen.rec;
+    if (!r) return;
+    r.nameitStopped = true;
+    try { r.abort(); } catch (e) { /* already ended */ }
+  }
+
+  // Start, stop or switch the microphone to match what's on screen.
+  function syncListening() {
+    renderMic();
+    if (!listenWanted()) { stopRecognition(); return; }
+    if (listen.timer) return;
+    if (listen.rec) {
+      if (listen.forId !== state.current) stopRecognition(); // it restarts for the new object when it ends
+      return;
+    }
+    startRecognition();
+  }
+
+  function stopListeningWith(message) {
+    listen.on = false;
+    stopRecognition();
+    if (message) notify(message);
+    renderMic();
+    updateListenLine();
+  }
+
+  function startRecognition() {
+    const language = state.analysedLanguage;
+    const code = codeFor(language);
+    if (!code) {
+      stopListeningWith(`NameIt can only listen for the languages in its list, not ${language}.`);
+      updateAll();
+      return;
+    }
+    // Listen for the same regional variety as the chosen voice.
+    const voice = canSpeak ? chosenVoice(code) : null;
+    const rec = new Recognition();
+    rec.lang = (voice && String(voice.lang).replace('_', '-')) || code;
+    rec.interimResults = true;
+    rec.maxAlternatives = 5;
+    rec.continuous = false;
+    const id = state.current;
+    let gotFinal = false;
+    listen.rec = rec;
+    listen.forId = id;
+    listen.heard = '';
+
+    rec.onstart = updateListenLine;
+    rec.onresult = (e) => {
+      if (listen.rec !== rec) return;
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) {
+          gotFinal = true;
+          judge(id, Array.from(r, (a) => a.transcript));
+          return;
+        }
+        interim += r[0].transcript;
+      }
+      listen.heard = interim.trim();
+      updateListenLine();
+    };
+    rec.onerror = (e) => {
+      if (listen.rec !== rec || rec.nameitStopped || e.error === 'aborted') return;
+      if (e.error === 'no-speech') {
+        listen.on = false;
+        state.feedback = { ok: false, text: "Didn't hear anything. Press Answer aloud (M) to try again." };
+        updateAll();
+        return;
+      }
+      const messages = {
+        'not-allowed': 'NameIt is not allowed to use the microphone. Allow it with the icon at the left of the address bar, then press Answer aloud again.',
+        'service-not-allowed': 'This browser does not allow speech recognition on this page.',
+        'audio-capture': 'No microphone was found.',
+        'network': "Speech recognition couldn't reach its online service. It works in Chrome and Edge when online; Brave and Firefox don't provide it.",
+        'language-not-supported': `This browser can't recognise ${language} speech.`,
+      };
+      stopListeningWith(messages[e.error] || `Speech recognition stopped (${e.error}).`);
+    };
+    rec.onend = () => {
+      if (listen.rec !== rec) return;
+      listen.rec = null;
+      if (!gotFinal && !rec.nameitStopped && listen.on && ++listen.empty >= 3) {
+        // Heard noise but never a word, several times running: stop rather than loop.
+        listen.on = false;
+        state.feedback = { ok: false, text: "Couldn't make out a word. Press Answer aloud (M) to try again." };
+        updateAll();
+        return;
+      }
+      updateListenLine();
+      if (!listen.timer) syncListening();
+    };
+
+    try {
+      rec.start();
+    } catch (e) {
+      listen.rec = null;
+      stopListeningWith('The microphone could not be started.');
+      return;
+    }
+    renderMic();
+    updateListenLine();
+  }
+
+  // A final answer came in for object id: move on if it's right, otherwise listen again.
+  function judge(id, transcripts) {
+    if (state.current !== id || state.revealed || !drilling()) return;
+    const o = state.objects[id];
+    listen.empty = 0;
+    listen.heard = '';
+    const heard = String(transcripts[0] || '').trim();
+    const said = transcripts.find((t) => saidMatches(t, o));
+    stopRecognition();
+    if (said !== undefined) {
+      o.status = 'known';
+      state.revealed = true;
+      state.advancing = true;
+      state.feedback = { ok: true, text: 'Correct!' };
+      flash(o, 'right');
+      listen.timer = setTimeout(() => {
+        listen.timer = 0;
+        if (state.advancing && state.current === id) next(); else syncListening();
+      }, 1200);
+    } else {
+      flash(o, 'wrong');
+      state.feedback = { ok: false, text: heard ? `Heard “${heard}”. Not quite, try again.` : 'Not quite, try again.' };
+      listen.timer = setTimeout(() => {
+        listen.timer = 0;
+        syncListening();
+      }, 900);
+    }
+    updateAll();
+  }
+
   // ---------------------------------------------------------------- settings
   const PREFS_KEY = 'nameit.prefs';
-  const PREF_DEFAULTS = { line: 55, fill: 4, rate: 0.9 };
+  const PREF_DEFAULTS = { line: 55, fill: 4, rate: 0.9, shape: 'lasso' };
   const prefs = Object.assign({}, PREF_DEFAULTS, { voices: {} });
   try {
     const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || 'null');
     if (saved && typeof saved === 'object') {
       for (const k of ['line', 'fill', 'rate']) if (Number.isFinite(saved[k])) prefs[k] = saved[k];
+      if (saved.shape === 'lasso' || saved.shape === 'box') prefs.shape = saved.shape;
       if (saved.voices && typeof saved.voices === 'object') prefs.voices = saved.voices;
     }
   } catch (e) { /* ignore */ }
@@ -1313,6 +1793,8 @@
     root.setProperty('--box-fill', prefs.fill + '%');
     root.setProperty('--box-fill-known', (prefs.fill + 10) + '%');
     root.setProperty('--box-ring', String(Math.round(prefs.line * 0.55) / 100));
+    document.documentElement.classList.toggle('traced', prefs.shape === 'lasso');
+    $('setShape').value = prefs.shape;
     $('setLine').value = prefs.line; $('setLineOut').textContent = prefs.line + '%';
     $('setFill').value = prefs.fill; $('setFillOut').textContent = prefs.fill + '%';
     $('setRate').value = prefs.rate; $('setRateOut').textContent = prefs.rate.toFixed(2) + 'x';
@@ -1383,7 +1865,11 @@
       if (e.key === 'Escape' && !panel.hidden) { setOpen(false); btn.focus(); }
     });
 
-    $('setLine').addEventListener('input', (e) => { prefs.line = Number(e.target.value); applyPrefs(); savePrefs(); });
+    $('setShape').addEventListener('change', (e) => {
+      prefs.shape = e.target.value === 'box' ? 'box' : 'lasso';
+      applyPrefs(); savePrefs(); updateTooltip();
+    });
+    $('setLine').addEventListener('input',(e) => { prefs.line = Number(e.target.value); applyPrefs(); savePrefs(); });
     $('setFill').addEventListener('input', (e) => { prefs.fill = Number(e.target.value); applyPrefs(); savePrefs(); });
     $('setRate').addEventListener('input', (e) => { prefs.rate = Number(e.target.value); applyPrefs(); savePrefs(); });
     $('setVoice').addEventListener('change', (e) => {
@@ -1413,6 +1899,21 @@
     initZoom();
     $('pickBtn').addEventListener('click', () => fileInput.click());
     $('dzPick').addEventListener('click', () => fileInput.click());
+    $('wordsBtn').addEventListener('click', () => openWordsDialog());
+    $('dzWords').addEventListener('click', () => openWordsDialog());
+    $('wordsText').addEventListener('input', updateWordsCount);
+    $('wordsCancel').addEventListener('click', () => $('wordsDialog').close());
+    $('wordsForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const { words, error } = parseWordList($('wordsText').value);
+      if (error) { updateWordsCount(); return; }
+      $('wordsDialog').close();
+      setWords(words);
+    });
+    // Ctrl+Enter in the list translates, as in most multi-line forms.
+    $('wordsText').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('wordsForm').requestSubmit(); }
+    });
     fileInput.addEventListener('change', () => {
       const f = fileInput.files && fileInput.files[0];
       fileInput.value = '';
@@ -1486,7 +1987,17 @@
           return;
         }
       }
+      // Text pasted outside any text field starts a word list with it.
+      const t = e.target;
+      const editable = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+      const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+      if (!editable && text.trim() && !$('wordsDialog').open) {
+        e.preventDefault();
+        openWordsDialog(text);
+      }
     });
+
+    micBtn.addEventListener('click', toggleListening);
 
     // keyboard shortcuts
     document.addEventListener('keydown', (e) => {
@@ -1522,6 +2033,7 @@
         case '1': grade('again'); break;
         case '2': grade('known'); break;
         case 'n': case 'N': next(); break;
+        case 'm': case 'M': if (Recognition && state.dir === 'recall') toggleListening(); break;
         default: break;
       }
     });

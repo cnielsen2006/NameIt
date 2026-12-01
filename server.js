@@ -48,6 +48,13 @@ function findClaudeCli() {
   return "claude";
 }
 
+// How every word is written, for image labels and word lists alike.
+const NAMING = `Naming:
+- "english": the everyday singular noun, lowercase, no article ("coffee mug", "traffic light").
+- "translation": the natural everyday word in the target language as a native speaker would say it, written in that language's normal script. Include the definite article when the language marks grammatical gender with articles (Spanish "la taza", German "der Hund", French "l'arbre"), since learners need the gender.
+- "romanization": for languages not written in Latin script, the standard romanization (pinyin with tone marks, Hepburn romaji, etc.). Otherwise an empty string.
+- "alternatives": other words a learner is likely to meet or be taught for the same object in the target language, the kind a course such as Duolingo would also accept. Include, when they exist: the more general term (Spanish "la mesa" for "la mesa de centro"), common synonyms, and widely used regional variants (Spanish "la computadora portátil" in Latin America, "el ordenador portátil" in Spain). Write each like "translation", with its article and its own romanization, and give a "note" of one to three English words on how it differs ("more general", "Latin America", "informal", "Spain"). Give at most four, most useful first. Use an empty list when the main word is the only natural one. Never repeat the main translation, and never invent rare or literal coinages.`;
+
 const SYSTEM = `You label photographs for a language-learning flashcard app.
 
 Given an image and a target language, find the distinct, nameable physical things a learner would want vocabulary for, and locate each one.
@@ -61,15 +68,12 @@ What to include:
 - Printed captions next to items (as on a chart) are a reliable guide to what each item is; use them. Box the pictured item itself, not its caption.
 - Skip anything you cannot localize with confidence. Do not label text, logos or brand names as objects in their own right.
 
-Naming:
-- "english": the everyday singular noun, lowercase, no article ("coffee mug", "traffic light").
-- "translation": the natural everyday word in the target language as a native speaker would say it, written in that language's normal script. Include the definite article when the language marks grammatical gender with articles (Spanish "la taza", German "der Hund", French "l'arbre"), since learners need the gender.
-- "romanization": for languages not written in Latin script, the standard romanization (pinyin with tone marks, Hepburn romaji, etc.). Otherwise an empty string.
-- "alternatives": other words a learner is likely to meet or be taught for the same object in the target language, the kind a course such as Duolingo would also accept. Include, when they exist: the more general term (Spanish "la mesa" for "la mesa de centro"), common synonyms, and widely used regional variants (Spanish "la computadora portátil" in Latin America, "el ordenador portátil" in Spain). Write each like "translation", with its article and its own romanization, and give a "note" of one to three English words on how it differs ("more general", "Latin America", "informal", "Spain"). Give at most four, most useful first. Use an empty list when the main word is the only natural one. Never repeat the main translation, and never invent rare or literal coinages.
+${NAMING}
 
 Boxes:
 - Each box is the tight axis-aligned rectangle around the whole visible extent of that one object.
 - The user message states the image's coordinate frame: its width and height. Give every coordinate as an integer in that frame, with x running from 0 at the left edge to the frame width at the right edge, and y from 0 at the top edge to the frame height at the bottom edge. x1,y1 is the top-left corner and x2,y2 the bottom-right.
+- "outline" traces the object's silhouette as a polygon in the same frame: points in order around its visible edge, written as "x,y x,y x,y ..." with integer coordinates. Use 8 to 24 points, more for irregular shapes, placed on the object's actual edge so the outline hugs it rather than its box; 4 points is enough for something rectangular. Every point lies within the object's box.
 - Report the frame you measured against in "frame_width" and "frame_height". These must be the same frame every box uses; boxes in one scale and a frame in another put every highlight in the wrong place.
 
 If the image contains nothing nameable, return an empty list.`;
@@ -104,8 +108,9 @@ const OUTPUT_SCHEMA = {
           y1: { type: "integer" },
           x2: { type: "integer" },
           y2: { type: "integer" },
+          outline: { type: "string" },
         },
-        required: ["english", "translation", "romanization", "alternatives", "x1", "y1", "x2", "y2"],
+        required: ["english", "translation", "romanization", "alternatives", "x1", "y1", "x2", "y2", "outline"],
         additionalProperties: false,
       },
     },
@@ -191,6 +196,39 @@ function cleanAlternatives(list, main) {
   return out;
 }
 
+/**
+ * The model's outline ("x,y x,y ...") as fractional points kept inside the object's box,
+ * or null when it's missing or doesn't match the box (a misplaced outline is worse than none).
+ */
+function parseOutline(text, frame, box) {
+  const pts = [];
+  for (const m of String(text ?? "").matchAll(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/g)) {
+    pts.push([Number(m[1]) / frame.width, Number(m[2]) / frame.height]);
+    if (pts.length > 64) break;
+  }
+  if (pts.length < 3) return null;
+  // Compare the outline's extent with the box: they should mostly coincide.
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const ox1 = Math.min(...xs), ox2 = Math.max(...xs), oy1 = Math.min(...ys), oy2 = Math.max(...ys);
+  const ix = Math.max(0, Math.min(ox2, box.x + box.w) - Math.max(ox1, box.x));
+  const iy = Math.max(0, Math.min(oy2, box.y + box.h) - Math.max(oy1, box.y));
+  const inter = ix * iy;
+  const union = (ox2 - ox1) * (oy2 - oy1) + box.w * box.h - inter;
+  if (!(union > 0) || inter / union < 0.5) return null;
+  // Shoelace area: a degenerate (flat) polygon draws nothing useful.
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i], [x2, y2] = pts[(i + 1) % pts.length];
+    area += x1 * y2 - x2 * y1;
+  }
+  if (Math.abs(area) / 2 < box.w * box.h * 0.15) return null;
+  const r = (n) => Math.round(n * 10000) / 10000;
+  return pts.map(([x, y]) => [
+    r(Math.min(box.x + box.w, Math.max(box.x, x))),
+    r(Math.min(box.y + box.h, Math.max(box.y, y))),
+  ]);
+}
+
 /** Model output (corner coordinates in some frame) -> the fractional boxes the front end draws. */
 function toClientObjects(parsed, asked) {
   const raw = parsed.objects.filter((o) => o && [o.x1, o.y1, o.x2, o.y2].every(Number.isFinite));
@@ -206,30 +244,111 @@ function toClientObjects(parsed, asked) {
     const english = String(o.english ?? "").trim();
     const translation = String(o.translation ?? "").trim();
     if (!english || !translation || w < 0.01 || h < 0.01) continue;
+    const box = { x: left, y: top, w, h };
+    const outline = parseOutline(o.outline, frame, box);
     out.push({
       id: out.length,
       english,
       translation,
       romanization: String(o.romanization ?? "").trim(),
       alternatives: cleanAlternatives(o.alternatives, translation),
-      box: { x: left, y: top, w, h },
+      box,
+      ...(outline ? { outline } : {}),
     });
   }
   return out;
 }
 
-/** Label the image through the Claude Code CLI in headless mode, on its signed-in account. */
-function analyzeWithClaudeCode({ image, mediaType, language, model }) {
-  const frame = frameFor({ image, mediaType });
+// ---------------------------------------------------------------- word lists
+
+const MAX_WORDS = 150;
+const MAX_WORD_LENGTH = 80;
+
+const WORDS_SYSTEM = `You translate vocabulary lists for a language-learning flashcard app.
+
+The user message gives a target language and a numbered list of words or short phrases, in the order the learner wrote them. They are usually English but may be in another language, the target language included; work out what each one means.
+
+Return exactly one entry per numbered line, in the same order, with "input" repeating that line's text exactly.
+- When a word has several common meanings, use the most common everyday one, unless the rest of the list makes another meaning clearly intended (in a list of fruits, "date" is the fruit).
+- A noun gets its article as described below. A verb, adjective or other word gets the target language's dictionary form (the infinitive for verbs: Spanish "comer") with no article, and "english" is the plain English word ("eat", "red").
+- When a line can't be translated (gibberish, or a typo you can't resolve with confidence), still return its entry, with "english" and "translation" as empty strings and an empty list of alternatives.
+
+${NAMING}
+
+In these rules an "object" is simply the thing the word names.`;
+
+const WORDS_SCHEMA = {
+  type: "object",
+  properties: {
+    words: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          input: { type: "string" },
+          english: { type: "string" },
+          translation: { type: "string" },
+          romanization: { type: "string" },
+          alternatives: OUTPUT_SCHEMA.properties.objects.items.properties.alternatives,
+        },
+        required: ["input", "english", "translation", "romanization", "alternatives"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["words"],
+  additionalProperties: false,
+};
+
+const wordsText = (language, words) =>
+  `Target language: ${language}\nWords:\n${words.map((w, i) => `${i + 1}. ${w}`).join("\n")}`;
+
+/**
+ * Model output -> the same word objects the image path returns, minus box and outline, in the
+ * learner's order. Lines the model couldn't translate come back separately as `unknown`.
+ */
+function toClientWords(parsed, words) {
+  const answers = Array.isArray(parsed?.words) ? parsed.words : [];
+  const norm = (s) => String(s ?? "").trim().toLowerCase();
+  const objects = [];
+  const unknown = [];
+  words.forEach((word, i) => {
+    // Normally answer i is line i; if the model skipped or merged lines, find it by its text.
+    const a = norm(answers[i]?.input) === norm(word) ? answers[i] : answers.find((x) => norm(x?.input) === norm(word));
+    const english = String(a?.english ?? "").trim();
+    const translation = String(a?.translation ?? "").trim();
+    if (!english || !translation) {
+      unknown.push(word);
+      return;
+    }
+    objects.push({
+      id: objects.length,
+      input: word,
+      english,
+      translation,
+      romanization: String(a.romanization ?? "").trim(),
+      alternatives: cleanAlternatives(a.alternatives, translation),
+    });
+  });
+  return { objects, unknown };
+}
+
+// ---------------------------------------------------------------- asking Claude
+
+/**
+ * One structured-output request through the Claude Code CLI in headless mode, on its signed-in
+ * account. `task` finishes sentences like "Claude Code took too long to ..." in error messages.
+ */
+function askClaudeCode({ system, schema, content, model, task }) {
   const args = [
     "--print",
     "--input-format", "stream-json",
     "--output-format", "stream-json",
     "--verbose",
     "--model", model,
-    "--system-prompt", SYSTEM,
-    "--json-schema", JSON.stringify(OUTPUT_SCHEMA),
-    "--tools", "", // pure vision question: no file, shell or web access
+    "--system-prompt", system,
+    "--json-schema", JSON.stringify(schema),
+    "--tools", "", // no file, shell or web access
     "--strict-mcp-config",
     "--no-session-persistence",
   ];
@@ -241,16 +360,7 @@ function analyzeWithClaudeCode({ image, mediaType, language, model }) {
   delete env.NODE_OPTIONS;
   delete env.VSCODE_INSPECTOR_OPTIONS;
 
-  const message = {
-    type: "user",
-    message: {
-      role: "user",
-      content: [
-        { type: "image", source: { type: "base64", media_type: mediaType, data: image } },
-        { type: "text", text: userText(language, frame) },
-      ],
-    },
-  };
+  const message = { type: "user", message: { role: "user", content } };
 
   return new Promise((resolve, reject) => {
     // Run outside the project so no CLAUDE.md or project settings are picked up.
@@ -259,7 +369,7 @@ function analyzeWithClaudeCode({ image, mediaType, language, model }) {
     let stderr = "";
     const timer = setTimeout(() => {
       child.kill();
-      reject(new HttpError(504, "Claude Code took too long to label this image. Try again."));
+      reject(new HttpError(504, `Claude Code took too long to ${task}. Try again.`));
     }, CLAUDE_TIMEOUT_MS);
 
     child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
@@ -300,7 +410,7 @@ function analyzeWithClaudeCode({ image, mediaType, language, model }) {
         return reject(
           new HttpError(
             502,
-            `Claude Code could not label the image: ${detail}. If it is not signed in, run \`claude\` and use /login.`,
+            `Claude Code could not ${task}: ${detail}. If it is not signed in, run \`claude\` and use /login.`,
           ),
         );
       }
@@ -312,20 +422,19 @@ function analyzeWithClaudeCode({ image, mediaType, language, model }) {
           // handled below
         }
       }
-      if (!parsed || !Array.isArray(parsed.objects)) {
-        return reject(new HttpError(502, "The model returned labels in an unreadable format."));
+      if (!parsed || typeof parsed !== "object") {
+        return reject(new HttpError(502, "The model answered in an unreadable format."));
       }
-      resolve(toClientObjects(parsed, frame));
+      resolve(parsed);
     });
 
     child.stdin.end(JSON.stringify(message) + String.fromCharCode(10));
   });
 }
 
-/** Label the image through the Anthropic API, billed to an API key. */
-async function analyzeWithApi({ image, mediaType, language, model }) {
-  const frame = frameFor({ image, mediaType });
-  // Streamed so a long answer (a full chart) is not cut off by the non-streaming time limit.
+/** The same request through the Anthropic API, billed to an API key. */
+async function askApi({ system, schema, content, model, task }) {
+  // Streamed so a long answer (a full chart, a long list) is not cut off by the non-streaming time limit.
   const response = await getApiClient().beta.messages.stream({
     model,
     max_tokens: 64000,
@@ -335,37 +444,57 @@ async function analyzeWithApi({ image, mediaType, language, model }) {
       : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }),
     output_config: {
       effort: "medium",
-      format: { type: "json_schema", schema: OUTPUT_SCHEMA },
+      format: { type: "json_schema", schema },
     },
-    system: SYSTEM,
-    messages: [
-      {
-        role: "user",
-        content: [
-          { type: "image", source: { type: "base64", media_type: mediaType, data: image } },
-          { type: "text", text: userText(language, frame) },
-        ],
-      },
-    ],
+    system,
+    messages: [{ role: "user", content }],
   }).finalMessage();
 
   if (response.stop_reason === "refusal") {
-    throw new HttpError(422, "The model declined to label this image. Try a different one.");
+    throw new HttpError(422, `The model declined to ${task}. Try different input.`);
   }
   if (response.stop_reason === "max_tokens") {
-    throw new HttpError(502, "The labelling response was cut off. Try a simpler image.");
+    throw new HttpError(502, "The model's answer was cut off. Try a simpler image or a shorter list.");
   }
   const text = response.content.find((b) => b.type === "text")?.text;
-  if (!text) throw new HttpError(502, "The model returned no labels.");
+  if (!text) throw new HttpError(502, "The model returned no answer.");
 
-  let parsed;
   try {
-    parsed = JSON.parse(text);
+    return JSON.parse(text);
   } catch {
-    throw new HttpError(502, "The model returned labels in an unreadable format.");
+    throw new HttpError(502, "The model answered in an unreadable format.");
   }
+}
+
+const ask = (request) => (AUTH === "api" ? askApi(request) : askClaudeCode(request));
+
+/** Label an image: find, name and locate the things in it. */
+async function analyzeImage({ image, mediaType, language, model }) {
+  const frame = frameFor({ image, mediaType });
+  const parsed = await ask({
+    system: SYSTEM,
+    schema: OUTPUT_SCHEMA,
+    model,
+    task: "label this image",
+    content: [
+      { type: "image", source: { type: "base64", media_type: mediaType, data: image } },
+      { type: "text", text: userText(language, frame) },
+    ],
+  });
   if (!Array.isArray(parsed.objects)) parsed.objects = [];
   return toClientObjects(parsed, frame);
+}
+
+/** Translate a word list. */
+async function translateWords({ words, language, model }) {
+  const parsed = await ask({
+    system: WORDS_SYSTEM,
+    schema: WORDS_SCHEMA,
+    model,
+    task: "translate these words",
+    content: [{ type: "text", text: wordsText(language, words) }],
+  });
+  return toClientWords(parsed, words);
 }
 
 class HttpError extends Error {
@@ -375,14 +504,9 @@ class HttpError extends Error {
   }
 }
 
-function validate(body) {
-  const { image, mediaType, language, model } = body ?? {};
-  if (typeof image !== "string" || image.length === 0) {
-    throw new HttpError(400, "No image was sent.");
-  }
-  if (!MEDIA_TYPES.has(mediaType)) {
-    throw new HttpError(400, "Unsupported image type. Use JPEG, PNG, WebP or GIF.");
-  }
+/** Language and model, shared by both requests. */
+function validateCommon(body) {
+  const { language, model } = body ?? {};
   if (typeof language !== "string") throw new HttpError(400, "Pick a language first.");
   // The language name goes into the prompt, so keep it to a plain name.
   const cleaned = language.replace(/[^\p{L}\p{M} ()'-]/gu, "").trim().slice(0, 60);
@@ -390,7 +514,74 @@ function validate(body) {
   if (model !== undefined && !MODELS.some((m) => m.id === model)) {
     throw new HttpError(400, "That model is not available. Pick another from the list.");
   }
-  return { image, mediaType, language: cleaned, model: model ?? DEFAULT_MODEL };
+  return { language: cleaned, model: model ?? DEFAULT_MODEL };
+}
+
+function validate(body) {
+  const { image, mediaType } = body ?? {};
+  if (typeof image !== "string" || image.length === 0) {
+    throw new HttpError(400, "No image was sent.");
+  }
+  if (!MEDIA_TYPES.has(mediaType)) {
+    throw new HttpError(400, "Unsupported image type. Use JPEG, PNG, WebP or GIF.");
+  }
+  return { image, mediaType, ...validateCommon(body) };
+}
+
+function validateWords(body) {
+  const { words } = body ?? {};
+  if (!Array.isArray(words)) throw new HttpError(400, "No words were sent.");
+  // One word or phrase per entry: no line breaks or control characters inside it (each goes
+  // on its own numbered line of the prompt), no duplicates.
+  const seen = new Set();
+  const cleaned = [];
+  for (const w of words) {
+    if (typeof w !== "string") continue;
+    const word = w.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim();
+    if (!word || seen.has(word.toLowerCase())) continue;
+    if (word.length > MAX_WORD_LENGTH) {
+      throw new HttpError(400, `"${word.slice(0, 30)}…" is too long. Use one word or short phrase per line.`);
+    }
+    seen.add(word.toLowerCase());
+    cleaned.push(word);
+  }
+  if (!cleaned.length) throw new HttpError(400, "No words were sent.");
+  if (cleaned.length > MAX_WORDS) {
+    throw new HttpError(400, `That's ${cleaned.length} words. Use at most ${MAX_WORDS} at a time.`);
+  }
+  return { words: cleaned, ...validateCommon(body) };
+}
+
+/** Any failure as a JSON error the page can show. */
+function sendError(res, err) {
+  if (err instanceof HttpError) {
+    res.status(err.status).json({ error: err.message });
+  } else if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) {
+    res.status(500).json({
+      error:
+        "The server has no working Anthropic API credentials. Set ANTHROPIC_API_KEY and restart it.",
+    });
+  } else if (err instanceof Anthropic.RateLimitError) {
+    res.status(429).json({ error: "Rate limited by the Claude API. Wait a moment and try again." });
+  } else if (err instanceof Anthropic.BadRequestError) {
+    console.error(err);
+    res.status(400).json({ error: `The Claude API rejected the request: ${err.message}` });
+  } else if (err instanceof Anthropic.APIConnectionError) {
+    res.status(502).json({ error: "Could not reach the Claude API. Check your connection." });
+  } else if (err instanceof Anthropic.APIError) {
+    console.error(err);
+    res.status(502).json({ error: `Claude API error (${err.status ?? "unknown"}). Try again.` });
+  } else if (err instanceof Anthropic.AnthropicError) {
+    // Raised before any request is sent: missing, expired or unreadable credentials.
+    console.error(err.message);
+    res.status(500).json({
+      error:
+        "The server has no working Anthropic API credentials. Set ANTHROPIC_API_KEY and restart it.",
+    });
+  } else {
+    console.error(err);
+    res.status(500).json({ error: "Something went wrong on the server." });
+  }
 }
 
 const app = express();
@@ -403,38 +594,17 @@ app.get("/api/models", (_req, res) => {
 
 app.post("/api/analyze", async (req, res) => {
   try {
-    const input = validate(req.body);
-    const objects = await (AUTH === "api" ? analyzeWithApi(input) : analyzeWithClaudeCode(input));
-    res.json({ objects });
+    res.json({ objects: await analyzeImage(validate(req.body)) });
   } catch (err) {
-    if (err instanceof HttpError) {
-      res.status(err.status).json({ error: err.message });
-    } else if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) {
-      res.status(500).json({
-        error:
-          "The server has no working Anthropic API credentials. Set ANTHROPIC_API_KEY and restart it.",
-      });
-    } else if (err instanceof Anthropic.RateLimitError) {
-      res.status(429).json({ error: "Rate limited by the Claude API. Wait a moment and try again." });
-    } else if (err instanceof Anthropic.BadRequestError) {
-      console.error(err);
-      res.status(400).json({ error: `The Claude API rejected the request: ${err.message}` });
-    } else if (err instanceof Anthropic.APIConnectionError) {
-      res.status(502).json({ error: "Could not reach the Claude API. Check your connection." });
-    } else if (err instanceof Anthropic.APIError) {
-      console.error(err);
-      res.status(502).json({ error: `Claude API error (${err.status ?? "unknown"}). Try again.` });
-    } else if (err instanceof Anthropic.AnthropicError) {
-      // Raised before any request is sent: missing, expired or unreadable credentials.
-      console.error(err.message);
-      res.status(500).json({
-        error:
-          "The server has no working Anthropic API credentials. Set ANTHROPIC_API_KEY and restart it.",
-      });
-    } else {
-      console.error(err);
-      res.status(500).json({ error: "Something went wrong on the server." });
-    }
+    sendError(res, err);
+  }
+});
+
+app.post("/api/translate", async (req, res) => {
+  try {
+    res.json(await translateWords(validateWords(req.body)));
+  } catch (err) {
+    sendError(res, err);
   }
 });
 
@@ -457,8 +627,8 @@ app.listen(PORT, "127.0.0.1", (err) => {
   }
   console.log(
     AUTH === "api"
-      ? "Labelling through the Anthropic API (ANTHROPIC_API_KEY)."
-      : `Labelling through Claude Code's signed-in account (${findClaudeCli()}).`,
+      ? "Talking to Claude through the Anthropic API (ANTHROPIC_API_KEY)."
+      : `Talking to Claude through Claude Code's signed-in account (${findClaudeCli()}).`,
   );
   console.log(`NameIt is running at http://localhost:${PORT}`);
 });
